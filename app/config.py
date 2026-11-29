@@ -253,8 +253,8 @@ ASSESSMENT_CATALOG_VERSION: str = _env(
     "ASSESSMENT_CATALOG_VERSION", "catalog-v15-graph-unit-policy"
 ) or "catalog-v15-graph-unit-policy"
 ASSESSMENT_COMPILER_VERSION: str = (
-    _env("ASSESSMENT_COMPILER_VERSION", "compiler-v7-variation-blueprint-contract")
-    or "compiler-v7-variation-blueprint-contract"
+    _env("ASSESSMENT_COMPILER_VERSION", "compiler-v10-isolated-batch-recovery")
+    or "compiler-v10-isolated-batch-recovery"
 )
 PROCESSED_DOCUMENT_CACHE_DIR: str = (
     _env("PROCESSED_DOCUMENT_CACHE_DIR", "data/processed_documents")

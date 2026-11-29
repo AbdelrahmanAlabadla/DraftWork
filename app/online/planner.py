@@ -1282,6 +1282,7 @@ def plan_exams(state: ExamState) -> dict[str, Any]:
         profile = dict(catalog.get("assessment_profile") or {})
         chunk_ids = {
             str(chunk.get("child_id"))
+            and catalog.get("partial_catalog_preflight_passed") is not True
             for chunk in state.get("retrieved_chunks") or [] if chunk.get("child_id")
         }
         errors = validate_assessment_profile(profile, tasks, chunk_ids, planning_issues)

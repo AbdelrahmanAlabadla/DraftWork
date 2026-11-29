@@ -23,6 +23,7 @@ from app.llm.factory import (
     create_assessment_compiler_client,
 )
 from app.llm.deepseek import DeepSeekIncompleteError, DeepSeekValidationError
+from app.llm.openai_client import OpenAIIncompleteError, OpenAIValidationError
 from app.llm.schemas import (
     AssessmentProfile,
     NonEmptyString,
@@ -36,18 +37,27 @@ from app.logging_conf import get_logger
 from app.online.semantic_keys import formula_semantic_key
 
 logger = get_logger("ASSESSMENT_CATALOG")
+CATALOG_CONCEPT_MAX_LENGTH = 900
+CATALOG_RELATION_MAX_LENGTH = 900
 
 
 class CatalogBatchIncompleteError(RuntimeError):
     """A compiler batch never produced an explicit complete, valid response."""
 
-    def __init__(self, batch_index: int, attempts: int, reason: str):
+    def __init__(
+        self, batch_index: int, attempts: int, reason: str, *,
+        insufficiencies: list[str] | None = None,
+    ):
         self.batch_index = batch_index
         self.attempts = attempts
         self.reason = reason
+        self.insufficiencies = list(insufficiencies or [])
+        detail = ""
+        if self.insufficiencies:
+            detail = ". Partial Catalog is insufficient: " + "; ".join(self.insufficiencies)
         super().__init__(
             f"Assessment Catalog batch {batch_index + 1} remained incomplete "
-            f"after {attempts} attempts: {reason}"
+            f"after {attempts} attempts: {reason}{detail}"
         )
 
 
@@ -93,6 +103,19 @@ _FITB_TRANSLITERATION_ALIASES = {
 }
 
 
+def _strip_arabic_definite_article(token: str) -> str:
+    """Strip a leading Arabic definite article for comparison only.
+
+    ``الآلة`` and ``آلة`` are the same lexical answer for FITB uniqueness.
+    The display string is never changed; this key is used only for duplicate
+    detection.  Short tokens are left intact to avoid mangling words whose
+    first two letters are not the article.
+    """
+    if token.startswith("ال") and len(token) > 4:
+        return token[2:]
+    return token
+
+
 def normalize_fitb_answer_key(value: Any) -> str:
     """Normalize a FITB answer identity without conflating its catalog task."""
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
@@ -100,8 +123,46 @@ def normalize_fitb_answer_key(value: Any) -> str:
     tokens = []
     for token in text.split():
         token = _FITB_TRANSLITERATION_ALIASES.get(token, token)
+        token = _strip_arabic_definite_article(token)
         if token not in _FITB_ANSWER_NOISE:
             tokens.append(token)
+    return " ".join(tokens)
+
+
+_FITB_COMPARISON_ARTICLES = {"a", "an", "the"}
+
+
+def fitb_comparison_key(value: Any) -> str:
+    """Comparison key for FITB answer/distractor uniqueness.
+
+    Unlike ``normalize_fitb_answer_key``, this does not remove content-bearing
+    noise words such as "series" or "term".  It only removes articles and
+    folds Arabic definite articles / transliteration for duplicate detection.
+    Display strings are never changed.
+    """
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = re.sub(r"[^\w\u0600-\u06ff]+", " ", text, flags=re.UNICODE)
+    tokens = []
+    for token in text.split():
+        token = _FITB_TRANSLITERATION_ALIASES.get(token, token)
+        token = _strip_arabic_definite_article(token)
+        if token and token not in _FITB_COMPARISON_ARTICLES:
+            tokens.append(token)
+    return " ".join(tokens)
+
+
+def normalize_fitb_clue_key(value: Any) -> str:
+    """Normalize clue identity for comparison without changing display prose."""
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = re.sub(r"[^\w\u0600-\u06ff]+", " ", text, flags=re.UNICODE)
+    tokens: list[str] = []
+    for token in text.split():
+        if token in _FITB_COMPARISON_ARTICLES:
+            continue
+        # Arabic preposition + definite article contraction: للأجهزة / لاجهزة.
+        if token.startswith("لل") and len(token) > 4:
+            token = "ل" + token[2:]
+        tokens.append(_strip_arabic_definite_article(token))
     return " ".join(tokens)
 
 
@@ -316,8 +377,8 @@ def _inventory_after_reservation(
 
 class CatalogTaskDraft(StrictOutputModel):
     knowledge_anchor: str = Field(min_length=1, max_length=240)
-    concept: str = Field(min_length=1, max_length=200)
-    relationship: str | None = Field(max_length=240)
+    concept: str = Field(min_length=1, max_length=CATALOG_CONCEPT_MAX_LENGTH)
+    relationship: str | None = Field(max_length=CATALOG_RELATION_MAX_LENGTH)
     equation_structure: str | None = Field(default=None, max_length=240)
     variable_parameters: list[NonEmptyString] = Field(default_factory=list, max_length=12)
     validity_constraints: list[NonEmptyString] = Field(default_factory=list, max_length=12)
@@ -328,6 +389,7 @@ class CatalogTaskDraft(StrictOutputModel):
     allowed_question_types: list[QuestionType] = Field(min_length=1)
     evidence_chunk_ids: list[NonEmptyString] = Field(min_length=1, max_length=4)
     required_givens: list[NonEmptyString] = Field(max_length=12)
+    source_example_givens: list[NonEmptyString] = Field(default_factory=list, max_length=12)
     allowed_variations: list[TaskVariation] = Field(default_factory=list)
     variable_givens: list[NonEmptyString] = Field(default_factory=list, max_length=12)
     complexity_boundaries: list[NonEmptyString] = Field(default_factory=list, max_length=8)
@@ -415,8 +477,8 @@ class CompactCatalogTask(StrictOutputModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     knowledge_anchor: str = Field(alias="anchor", min_length=1, max_length=240)
-    concept: str = Field(min_length=1, max_length=200)
-    relationship: str | None = Field(alias="relation", max_length=240)
+    concept: str = Field(min_length=1, max_length=CATALOG_CONCEPT_MAX_LENGTH)
+    relationship: str | None = Field(alias="relation", max_length=CATALOG_RELATION_MAX_LENGTH)
     equation_structure: str | None = Field(alias="equation", default=None, max_length=240)
     variable_parameters: list[NonEmptyString] = Field(
         alias="parameters", default_factory=list, max_length=12,
@@ -431,6 +493,9 @@ class CompactCatalogTask(StrictOutputModel):
     allowed_question_types: list[QuestionType] = Field(alias="question_types", min_length=1)
     evidence_chunk_ids: list[NonEmptyString] = Field(alias="evidence_ids", min_length=1, max_length=4)
     required_givens: list[NonEmptyString] = Field(max_length=12)
+    source_example_givens: list[NonEmptyString] = Field(
+        alias="example_givens", default_factory=list, max_length=12,
+    )
     allowed_variations: list[CompactTaskVariation] = Field(alias="variations", default_factory=list)
     variable_givens: list[NonEmptyString] = Field(default_factory=list, max_length=12)
     complexity_boundaries: list[NonEmptyString] = Field(alias="boundaries", default_factory=list, max_length=8)
@@ -459,7 +524,14 @@ class CompactCatalogBatchWithProfileResponse(StrictOutputModel):
     batch_complete: Literal[True]
 
 
-CATALOG_CONTRACT_VERSION = "catalog-v13-numerical-givens-contract"
+class _CatalogRetryCheckpoint(StrictOutputModel):
+    assessment_profile: AssessmentProfile | None = None
+    tasks: list[CompactCatalogTask]
+    fitb_bank: list[FITBEntryDraft] = Field(default_factory=list, max_length=128)
+    batch_complete: Literal[False]
+
+
+CATALOG_CONTRACT_VERSION = "catalog-v14-variation-evidence-flexibility-contract"
 CATALOG_BATCHING_VERSION = "parent-isolated-budget-v2"
 
 
@@ -533,7 +605,7 @@ def _recover_catalog_checkpoint(
             continue
     if require_profile and profile is None:
         return None
-    if not tasks and not fitb_bank:
+    if not tasks and not fitb_bank and profile is None:
         return None
     logger.warning(
         "Recovered assessment catalog checkpoint | complete_tasks=%d | discarded_tail=true",
@@ -576,12 +648,12 @@ def _is_adjacent_transposition(left: str, right: str) -> bool:
 
 def _validate_completed_batch(
     value: Any, *, response_model: type[StrictOutputModel], valid_chunk_ids: set[str],
-    batch_id: str = "batch_1",
+    batch_id: str = "batch_1", checkpoint: bool = False,
 ) -> dict[str, Any]:
     """Fail closed while retaining independently valid compiler work."""
     parsed = response_model.model_validate(value)
     normalized = parsed.model_dump()
-    if normalized.get("batch_complete") is not True:
+    if not checkpoint and normalized.get("batch_complete") is not True:
         raise ValueError("batch_complete must be explicitly true")
     allowed = sorted(map(str, valid_chunk_ids))
     diagnostics: list[dict[str, Any]] = []
@@ -765,6 +837,25 @@ def _validate_completed_batch(
         else:
             preserved_fitb.append(deepcopy(entry))
     if diagnostics:
+        rejected_sections = {
+            task_identity(task, index): task
+            for index, task in enumerate(normalized.get("tasks") or [])
+        }
+        rejected_sections.update({
+            f"fitb_{index + 1}": entry
+            for index, entry in enumerate(normalized.get("fitb_bank") or [])
+        })
+        if profile_invalid:
+            rejected_sections["assessment_profile"] = normalized["assessment_profile"]
+        for issue in diagnostics:
+            section = rejected_sections.get(issue["task_id"])
+            if issue["variation_id"] and section:
+                section = next((
+                    variation for index, variation in enumerate(section.get("allowed_variations") or [])
+                    if variation_identity(variation, index) == issue["variation_id"]
+                ), None)
+            if section is not None:
+                issue["rejected_section"] = section
         preserved = {
             "tasks": preserved_tasks,
             "fitb_bank": preserved_fitb,
@@ -1178,10 +1269,26 @@ def _scope_variations(
 
 def permitted_task_variations(task: dict[str, Any], question_type: str | None = None) -> list[dict[str, Any]]:
     explicit_variations = _normalize_variations(task.get("allowed_variations"))
+    bound_variations = _normalize_variations(task.get("permitted_variations"))
+    # A compiler-authored typed variation is the authoritative angle for that
+    # type.  Never synthesize a second primary variation with the task-level
+    # operation for the same type: an identification task must not become a
+    # why/essay variation merely because the task also declares that type.
+    explicit_types: set[str] = {
+        str(qtype)
+        for variation in (*explicit_variations, *bound_variations)
+        for qtype in (variation.get("question_types") or [])
+        if qtype
+    }
     primary_variations = []
     for variation in _primary_variations(task):
+        variation_types = {
+            str(qtype) for qtype in (variation.get("question_types") or []) if qtype
+        }
+        if variation_types & explicit_types:
+            continue
         blocked = False
-        for qtype in variation.get("question_types") or []:
+        for qtype in variation_types:
             explicit_for_type = [
                 explicit for explicit in explicit_variations
                 if qtype in (explicit.get("question_types") or [])
@@ -1197,7 +1304,7 @@ def permitted_task_variations(task: dict[str, Any], question_type: str | None = 
     scoped = _scope_variations(task, [
         *primary_variations,
         *explicit_variations,
-        *_normalize_variations(task.get("permitted_variations")),
+        *bound_variations,
     ])
     # A finalized task may already contain its primary variation in
     # allowed_variations.  Keep this operation idempotent across cache loads.
@@ -1798,6 +1905,7 @@ def _apply_effective_variation(
         "support_chunk_ids": list(dict.fromkeys(evidence[1:])),
         "source_evidence_ids": list(dict.fromkeys(evidence)),
         "canonical_skill": operation,
+        "concept": variation.get("concept") or item.get("concept"),
         "student_work_product": product,
         "required_response_components": list(
             variation.get("required_response_components")
@@ -2287,6 +2395,7 @@ def _compatible_compiler_seed(
             config.ASSESSMENT_CATALOG_VERSION,
             "catalog-v12-grouped-type-variations",
             CATALOG_CONTRACT_VERSION,
+            "catalog-v13-numerical-givens-contract",
             "catalog-v13-numerical-givens-contract-live-20261030",
         }
         migrated_tasks: list[dict[str, Any]] = []
@@ -2362,17 +2471,18 @@ def _catalog_evidence_registry(
 def _catalog_retry_feedback(
     diagnostics: list[dict[str, Any]], preserved: dict[str, Any],
 ) -> str:
-    if not diagnostics:
+    if not diagnostics and not preserved:
         return ""
     return """\
 COMPILER VALIDATION FAILURE — TARGETED CORRECTION REQUIRED
 
-The JSON from the previous attempt was schema-valid but contained invalid evidence references.
+The previous response failed the compiler output contract. Correct the issues listed below.
 The independently valid content below is already accepted and MUST NOT be regenerated, renamed, or
 silently changed. Return only corrected/replacement tasks, variations, or FITB entries needed to
 repair the rejected portions and complete coverage. If no allowed chunk genuinely supports a
 rejected task or variation, discard it and produce a source-supported alternative only when needed
 for coverage. Never replace an invalid ID with an arbitrary allowed ID.
+If the required assessment profile appears in preserved content, return it unchanged in the schema.
 
 Structured validation diagnostics:
 {diagnostics}
@@ -2383,9 +2493,54 @@ Preserved valid compiler content:
 Set batch_complete=true only when the returned corrections, together with the preserved content,
 form a complete batch. Every corrected reference will be revalidated before acceptance.
 """.format(
-        diagnostics=json.dumps(diagnostics, ensure_ascii=False, indent=2),
+        diagnostics=json.dumps(diagnostics, ensure_ascii=False, indent=2, default=str),
         preserved=json.dumps(preserved, ensure_ascii=False, indent=2),
     )
+
+
+def _catalog_output_diagnostics(
+    exc: BaseException, raw: str = "", parsed: Any = None,
+) -> list[dict[str, Any]]:
+    cause = exc if isinstance(exc, ValidationError) else exc.__cause__
+    if parsed is None and raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            pass
+    if not isinstance(cause, ValidationError):
+        diagnostic = {"field": "root", "reason": str(exc),
+                      "error_type": getattr(exc, "reason", "") or type(exc).__name__}
+        if raw:
+            diagnostic["rejected_response_tail"] = raw[-2000:]
+        return [diagnostic]
+    diagnostics = []
+    for error in cause.errors(include_url=False):
+        path = error["loc"]
+        row = {"field": ".".join(map(str, path)) or "root",
+               "reason": error["msg"], "error_type": error["type"]}
+        value = error.get("input")
+        if error["type"] == "string_too_long" and isinstance(value, str):
+            row.update(actual_length=len(value), max_length=error.get("ctx", {}).get("max_length"))
+        if len(path) >= 2 and path[0] in {"tasks", "fitb_bank"} and isinstance(path[1], int):
+            section = parsed.get(path[0]) if isinstance(parsed, dict) else None
+            if isinstance(section, list) and path[1] < len(section):
+                row["rejected_section"] = section[path[1]]
+            elif error["type"] != "missing":
+                row["rejected_value"] = value
+        elif path and path[0] == "assessment_profile" and isinstance(parsed, dict) and "assessment_profile" in parsed:
+            row["rejected_section"] = parsed["assessment_profile"]
+        elif error["type"] == "json_invalid" and raw:
+            match = re.search(r"line (\d+) column (\d+)", error["msg"])
+            if match and int(match[1]) <= len(raw.splitlines(keepends=True)):
+                lines = raw.splitlines(keepends=True)
+                offset = sum(map(len, lines[:int(match[1]) - 1])) + int(match[2]) - 1
+                row["rejected_response_excerpt"] = raw[max(0, offset - 350):offset + 650]
+            else:
+                row["rejected_response_tail"] = raw[-2000:]
+        elif path and error["type"] != "missing":
+            row["rejected_value"] = value
+        diagnostics.append(row)
+    return diagnostics
 
 
 def _catalog_task_merge_key(task: dict[str, Any]) -> tuple[str, ...]:
@@ -2406,6 +2561,7 @@ def _catalog_variation_merge_key(variation: dict[str, Any]) -> tuple[str, ...]:
 
 def _merge_catalog_batch_fragments(
     preserved: dict[str, Any] | None, candidate: dict[str, Any] | None,
+    *, strict: bool = True,
 ) -> dict[str, Any]:
     """Merge retry corrections without duplicating accepted task identities."""
     left = deepcopy(preserved or {})
@@ -2414,7 +2570,7 @@ def _merge_catalog_batch_fragments(
         "tasks": [], "fitb_bank": [],
         "batch_complete": bool(right.get("batch_complete")),
     }
-    profile = right.get("assessment_profile") or left.get("assessment_profile")
+    profile = left.get("assessment_profile") or right.get("assessment_profile")
     if profile is not None:
         merged["assessment_profile"] = deepcopy(profile)
     task_positions: dict[tuple[str, ...], int] = {}
@@ -2435,17 +2591,15 @@ def _merge_catalog_batch_fragments(
             if variation_key in variation_positions:
                 current = existing_variations[variation_positions[variation_key]]
                 if current != variation:
-                    # A correction may change evidence, but must not silently
-                    # change an already accepted semantic variation contract.
+                    # A correction must preserve an already accepted variation.
                     semantic_fields = (
                         "target", "operation", "type", "student_work_product",
                         "reasoning_mode", "required_response_components",
                     )
-                    if any(current.get(field) != variation.get(field) for field in semantic_fields):
+                    if strict and any(current.get(field) != variation.get(field) for field in semantic_fields):
                         raise ValueError(
                             "catalog variation identity collision during retry merge"
                         )
-                    existing_variations[variation_positions[variation_key]] = deepcopy(variation)
             else:
                 variation_positions[variation_key] = len(existing_variations)
                 existing_variations.append(deepcopy(variation))
@@ -2507,7 +2661,8 @@ assessment profile; do not reclassify or override them:
 - assessment_profile.domain: {"STEM" if domain_type == "stem" else "NON_STEM"}
 
 The catalog is an ontology, not an exam. Follow this opportunity-first workflow internally; return
-only the strict Catalog JSON and never output an opportunity inventory or analysis transcript.
+exactly one valid JSON object. Include the required `batch_complete` field inside that object.
+Do not add Markdown fences, explanatory text, a second object, or trailing characters.
 
 PHASE 1 — DISCOVER EDUCATIONAL OPPORTUNITIES
 Step 1 — Read every source subsection. Systematically examine both parent sections and every selected
@@ -2531,6 +2686,24 @@ representations, and applications only when they genuinely assess that same obje
 variations for meaningful alternative angles. Keep independently taught methods, skills, and objectives
 separate. A shared chapter, section, chunk, formula, wording pattern, or final answer does not justify
 merging. The goal is meaningful organization, not minimizing task IDs.
+
+Field semantics — use these meanings exactly in every task and variation:
+- anchor / knowledge_anchor: the specific assessable knowledge unit: a law, theorem, definition,
+  classification rule, or method. It is not a source heading, exercise label, or broad topic.
+- concept: one concise proposition of at most {CATALOG_CONCEPT_MAX_LENGTH} characters. Keep
+  qualifiers that identify the proposition itself. Put detailed applicability conditions in
+  `constraints` and avoid repeating the rule from `relation`.
+- relation: the concise source-grounded law, rule, theorem, or equation family in at most {CATALOG_RELATION_MAX_LENGTH} characters.
+  Use null only if the evidence supports no such relation. Put detailed applicability conditions
+  in `constraints` and omit scenario descriptions.
+- target: the assessed output category or construct. Do not list the source exercise's objects,
+  tools, numbers, or requested items unless that exact instance is the target.
+- operation: the precise cognitive or disciplinary action the student must perform.
+- student_work_product: the observable response that demonstrates the operation.
+- constraints: the scientific, mathematical, validity, solvability, sign, domain, unit, and
+  answerability conditions the generated instance must preserve.
+- answerable: true only when the expected answer can be derived and verified from the assigned
+  evidence, not merely because the question can be asked in text.
 
 Step 4 — Generate complete Catalog metadata. Use the task's top-level target, operation, work_product,
 and mode for one primary assessment angle and put every other meaningful, nonredundant angle under
@@ -2583,7 +2756,16 @@ such transformation. Never list a generic, unsupported, or invented transformati
 
 Choose allowed_question_types as the union of types genuinely supported by the primary angle and
 all variations; this field is authoritative for downstream allocation. Also give each variation its
-own question_types. Do not decide suitability from the operation label or reasoning_mode alone.
+own question_types. A variation's question_types is a claim about the student-facing operation and
+response, not merely that the content could be discussed in that form. Do not tag a variation as
+why or essay when its operation is identification, selection, recall, or classification; use an
+explanatory operation such as explain_*, justify_*, or compare_* and require written justification.
+Do not declare a type at task level unless either the top-level angle genuinely supports that
+operation and response or an explicit variation with a matching operation and response supports it.
+Invalid example: task operation identify_components_of_human_lever_system with a why-typed variation.
+Valid example: an MCQ variation for identification plus a separate why variation with operation
+explain_roles_of_lever_components and written_justification.
+Do not decide suitability from the operation label or reasoning_mode alone.
 Use the concept, target, relationship, evidence, and required givens together. A type is suitable
 only when the task naturally supports its student-facing work:
 - mcq: one defensible best answer plus three plausible same-concept distractors;
@@ -2624,12 +2806,28 @@ alternative angle for the same concept instead of omitting the concept.
 
 Create a separate compact `fitb_bank`. FITB entries are vocabulary evidence, not assessment tasks,
 and contain exactly `answer`, `evidence_chunk_id`, and `clue_basis`. Extract every distinct
-source-supported word, term, name, concept, or short phrase recoverable from one clear textual clue.
-One chunk may support several different answers. Do not merge entries merely because they share a
-chunk; equivalent normalized answers are aliases. Never include a number, formula, equation,
-calculated value, unit-bearing answer, mathematical notation, chemical symbolic expression, or
-calculation. `clue_basis` is concise pure text describing what the future cloze may test without
-giving away the answer.
+source-supported word, term, name, concept, or short phrase: specifically a named concept,
+classification, definition, or vocabulary expression that
+can be recovered from one clear textual clue. FITB never assesses a number, percentage, formula,
+equation, calculated result, unit-bearing answer, symbolic expression, or calculation. Both
+`answer` and `clue_basis` must therefore be pure prose with no digits, quantities, units, or
+mathematical symbols. If the source explains a concept numerically (for example an efficiency of
+one hundred percent), rewrite the clue basis as the supported qualitative definition (for example
+all input work becomes output work) or omit that FITB entry when no unambiguous qualitative clue
+exists. The clue basis must describe the exact intended answer, agree with its singular/plural and
+grammatical form, and exclude every sibling term in the same topic. One chunk may support several
+different answers, but equivalent normalized answers, article-only variants, inflections, synonyms,
+and semantically equivalent phrases are aliases and must not become separate bank entries.
+Each `clue_basis` must uniquely identify its exact answer among every plausible term in the same
+evidence and topic. Before returning the bank, mentally substitute sibling terms, category names,
+members, examples, and subtypes into the clue; if another term fits, add an answer-centered
+discriminator or omit the entry. A clue for a general category must explicitly ask for the general
+name/category/class, while a clue for a member or subtype must name the property that distinguishes
+that member. For Arabic and other inflected languages, write the clue so the exact stored answer fits
+in number, gender, definiteness, and word form. Example: for answer `الآلات`, use a clue basis such as
+`الاسم العام للأجهزة التي تسهّل المهام بتغيير مقدار القوة أو اتجاهها`, not merely `أشياء تسهّل
+المهام`, because `الروافع` and `الأسطح المائلة` could also satisfy the broad clue. Preserve the
+original answer display; normalization is for duplicate comparison only.
 
 Cover the selection broadly before adding depth to any concept. Do not target a fixed task count or
 variation count, minimum, quota, or maximum. Return every source-supported educational objective and
@@ -2649,6 +2847,51 @@ For a general application task, express the transferable operation and target, a
 source-required constants or constraints in required_givens. Never invent an unsupported scientific
 fact or context.
 For every task, use the variation fields as follows:
+Every task and variation must be a complete assessment specification using the existing fields.
+Together they must answer six questions without relying on a source exercise prompt as an implicit
+template: (1) knowledge_anchor/concept: exactly what fact, principle, interpretation, or skill is
+assessed; (2) operation/target: exactly what the student must do and produce; (3) relationship and
+constraints: every condition, scope distinction, chronology, domain restriction, algorithm
+precondition, or assumption needed for correctness; (4) evidence_chunk_ids: the chunks that teach
+the claimed knowledge and relationship, not merely a nearby example; (5) student_work_product and
+required_response_components: what a correct answer must demonstrate; and (6) givens, variables,
+and numeric_values_may_change: which details are invariant and which may change. This requirement
+is subject-neutral: apply it equally to scientific laws, mathematical structures, historical
+causation, algorithms, textual interpretation, and other disciplines.
+Do not generalize a relationship from one worked instance unless the assigned evidence states the
+general rule or the generalization is a direct valid derivation from an explicitly supported rule.
+An evidence chunk showing one positive-work example does not alone establish every condition for a
+general work-sign law; attach the chunk that teaches the law or narrow the concept to the example.
+Evidence for a conclusion need not repeat every intermediate inference verbatim, but it must state
+premises from which that inference follows directly without outside subject knowledge.
+Classify every relationship mentally before emitting it:
+- Explicit relationship: the assigned evidence directly states or defines it. Preserve its scope and
+  cite the chunk or chunks that establish it.
+- Derivable relationship: the final relationship may be absent verbatim only when every essential
+  premise and every transformation needed to derive it are present in the cited chunks. Write the
+  concise supported rule in `relation` and its symbolic form in `equation` when applicable. Put the premises in `givens`, put
+  validity assumptions in `constraints`, and include every premise chunk in task and variation
+  evidence. Use an existing `allowed_transformations` grant with those evidence IDs and a support
+  sentence that names the actual premises; a worked numerical substitution alone is not a premise
+  for an unrestricted symbolic law.
+- Example-specific relationship: when evidence demonstrates only one instance, preserve the stated
+  instance and its supported inference, or narrow the operation/target to interpreting that example.
+  Do not replace its numbers with variables, introduce a general equation, or authorize new values
+  unless a general rule or complete derivation premises are also cited.
+Apply the same distinction to non-symbolic claims: an explicit fact may be recalled, a supported
+interpretation may be inferred from all cited textual premises, but a historical cause, biological
+mechanism, algorithm guarantee, or character motivation must not be generalized from one example.
+Evidence IDs are semantic, not topical: every cited chunk must help establish the actual relationship,
+and every chunk needed by the relationship must be cited. If the necessary premise is in another
+selected chunk, include that chunk within the existing evidence limit; if it is unavailable, narrow
+or omit the variation.
+For any law, theorem, or relationship, state its detailed validity conditions in `constraints`.
+Examples: net work rather than work by one force; net force rather than a single
+applied force; closed or isolated system; constant acceleration; ideal versus real machine; nonzero
+denominator; negligible friction. Do not present a conditionally true relationship as unconditional.
+For the work-energy theorem, state that the relevant work is net work and that a nonzero net work
+changes kinetic energy; if the source describes work by one force, say whether the other forces have
+zero net effect.
 - required_givens contains only invariant laws, scientific constants, factual truths, necessary
   constraints, or source-specific values that every valid instance must preserve. Concrete exercise
   numbers and worked-example values do not belong here unless interpreting that exact data is the
@@ -2713,13 +2956,18 @@ applications. Ensure every meaningful discovered opportunity appears as a primar
 add an overlooked valid angle to the appropriate family or create a separate task when justified.
 A cited chunk may still contain unrelated uncovered opportunities. Catalog → Source: ensure every task
 and variation is supported by its cited evidence and that no operation, target, numerical freedom, or
-reasoning requirement exceeds the source. Return only the existing strict v11 Catalog JSON.
+reasoning requirement exceeds the source. Return only the strict Catalog JSON contract supplied
+with this request.
 Ordinary textbook exercise numbers belong in variable_givens, not required_givens. A formula's
 structure, a physical constant, an integrality/non-negativity constraint, or a factual source value
 may remain required. Do not authorize a variation merely because it is generally true in the subject;
 it must be supported by the selected evidence and educational scope.
 Set answerable explicitly for every task. False tasks are filtered and must never be presented as
-usable merely because related evidence exists. Every task, variation, and FITB evidence ID must be
+usable merely because related evidence exists. A source exercise prompt is not evidence for its own
+answer: if the source asks students to classify, calculate, explain, or justify but does not state
+the classification, calculation, reason, or expected answer, do not mark the task answerable. Cite a
+different chunk that supplies the answer or rule, or omit the task / set answerable=false. Do not
+turn an unsupported exercise into a task by paraphrasing its prompt. Every task, variation, and FITB evidence ID must be
 copied exactly from the Valid source chunk IDs supplied for this compiler batch. Never cite a chunk
 from another batch, even if it belongs to the same document. Every required numerical/symbolic given must
 be present in those chunks. Equation tasks must ask for symbolic manipulation/derivation; word
@@ -2808,6 +3056,13 @@ def _finalize_catalog(
                     })
                     continue
                 variation["evidence_chunk_ids"] = list(dict.fromkeys(map(str, explicit)))
+            if variation.get("equation_structure"):
+                # Formula-bearing angles must retain the complete task evidence
+                # boundary. A compiler may narrow a prose angle, but narrowing a
+                # derived relationship can silently drop one of its premises.
+                variation["evidence_chunk_ids"] = list(dict.fromkeys([
+                    *(variation.get("evidence_chunk_ids") or []), *evidence,
+                ]))
             valid_variations.append(variation)
         rejection_diagnostics.extend({
             "stage": "catalog_finalization", "task_index": task_index,
@@ -2980,6 +3235,33 @@ def _finalize_catalog(
             entry["duplicate_normalized_answer"] = True
         fitb_bank.append(entry)
 
+    clue_answers: dict[str, set[str]] = {}
+    for entry in fitb_bank:
+        clue_key = normalize_fitb_clue_key(entry.get("clue_basis"))
+        if clue_key:
+            clue_answers.setdefault(clue_key, set()).add(str(entry["normalized_answer"]))
+    ambiguous_clues = {
+        key for key, answers in clue_answers.items() if len(answers) > 1
+    }
+    if ambiguous_clues:
+        rejected = [
+            entry for entry in fitb_bank
+            if normalize_fitb_clue_key(entry.get("clue_basis")) in ambiguous_clues
+        ]
+        fitb_bank = [
+            entry for entry in fitb_bank
+            if normalize_fitb_clue_key(entry.get("clue_basis")) not in ambiguous_clues
+        ]
+        rejection_diagnostics.extend({
+            "stage": "catalog_finalization",
+            "code": "ambiguous_fitb_clue",
+            "fitb_entry_id": entry.get("fitb_entry_id"),
+            "reason": (
+                "The same normalized clue identifies multiple different answers; "
+                "all entries using that clue were rejected."
+            ),
+        } for entry in rejected)
+
     profile = raw.get("assessment_profile") or {}
     type_profiles = profile.get("question_types") if isinstance(profile, dict) else None
     if isinstance(type_profiles, dict):
@@ -3131,7 +3413,10 @@ def rank_task_variation_candidates(
         supported = variation.get("question_types") or []
         if isinstance(supported, str):
             supported = [supported]
-        if question_type and supported and question_type not in set(map(str, supported)):
+        supported_types = {str(value) for value in supported if str(value)}
+        if question_type and (
+            not supported_types or str(question_type) not in supported_types
+        ):
             continue
         eligible.append(entry)
     return sorted(eligible, key=key)
@@ -3286,6 +3571,42 @@ def _merge_catalog_batches(results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _partial_catalog_preflight(catalog: dict[str, Any], state: dict[str, Any]) -> list[str]:
+    from app.online.planner import validate_assessment_profile, validate_plans
+
+    tasks = state.get("tasks") or []
+    if not tasks:
+        return ["no exam requirements were supplied for preflight"]
+    profile = catalog.get("assessment_profile") or {}
+    if not profile.get("question_types"):
+        return ["the required assessment profile is unavailable"]
+    models = int(state.get("num_models") or 1)
+    difficulty = str(state.get("difficulty") or "mix")
+    selected = set(catalog.get("selected_chunk_ids") or [])
+    plans, issues = allocate_catalog_plan(catalog, tasks, models, difficulty, preflight=True)
+    errors: list[str] = []
+    for plan in plans:
+        model = plan["model_number"]
+        evidence: set[str] = set()
+        for qtype, count in tasks:
+            items = plan["items"].get(qtype) or []
+            if len(items) != count:
+                errors.append(f"model {model} has {len(items)}/{count} eligible {qtype} slots")
+            if qtype == "fill_in_the_blank" and len({fitb_comparison_key(item.get("concept")) for item in items}) < count:
+                errors.append(f"model {model} has fewer than {count} distinct FITB answers")
+            for item in items:
+                evidence.update(filter(None, [item.get("source_chunk_id"), *(item.get("support_chunk_ids") or [])]))
+                if difficulty != "mix" and item.get("actual_difficulty") != difficulty:
+                    errors.append(f"model {model} slot {item['slot_id']} cannot preflight at {difficulty} difficulty")
+        for batch in catalog["unresolved_batches"]:
+            if evidence.isdisjoint(batch["child_ids"]):
+                errors.append(f"model {model} has no planned source coverage from {batch['batch_id']}")
+    errors.extend(validate_assessment_profile(profile, tasks, selected, issues))
+    errors.extend(validate_plans(plans, tasks, models, selected, difficulty, profile, issues))
+    errors.extend(validate_plan_catalog_bindings(catalog, plans, selected))
+    return list(dict.fromkeys(errors))
+
+
 def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
     # Legacy synchronous callers have no content/version fingerprint. Falling
     # back to the old planner is safer than creating a cache keyed only by the
@@ -3387,6 +3708,7 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
     )
     if raw is None:
         batches = _balanced_catalog_batches(chunks)
+        failures: dict[int, CatalogBatchIncompleteError] = {}
 
         def compile_batch(batch_index: int, batch: list[dict[str, Any]]):
             batch_started = time.perf_counter()
@@ -3432,15 +3754,25 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                         "compiler_duration_ms": round(
                             (time.perf_counter() - batch_started) * 1000, 3
                         )
-                    }, True
+                    }, True, None
             batch_client = create_assessment_compiler_client(domain_type=domain_type)
             # This is the provider-neutral outer recovery budget for an
             # incomplete Catalog batch.  Provider clients retain their own
             # transport/structured-output retry policies.
             max_attempts = max(1, int(config.CATALOG_BATCH_MAX_ATTEMPTS))
             last_reason = "no response"
-            retry_diagnostics: list[dict[str, Any]] = []
-            preserved_content: dict[str, Any] = {}
+            checkpoint_key = f"{batch_key}-partial"
+            cached_checkpoint = _read_compiler_cache(checkpoint_key) or {}
+            retry_diagnostics = list(cached_checkpoint.get("diagnostics") or [])
+            preserved_content = cached_checkpoint.get("content") or {}
+            if preserved_content:
+                try:
+                    preserved_content = _validate_completed_batch(
+                        preserved_content, response_model=_CatalogRetryCheckpoint,
+                        valid_chunk_ids=set(batch_ids), batch_id=batch_id, checkpoint=True,
+                    )
+                except (ValueError, TypeError):
+                    preserved_content = {}
             for attempt in range(1, max_attempts + 1):
                 is_cancelled = state.get("is_cancelled")
                 if callable(is_cancelled) and is_cancelled():
@@ -3448,6 +3780,7 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                         f"Assessment Catalog compilation cancelled before retrying batch "
                         f"{batch_index + 1}"
                     )
+                result = normalized_result = None
                 try:
                     result = request_structured(
                         batch_client,
@@ -3471,7 +3804,10 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                         ),
                         temperature=0.1, max_tokens=18000,
                     )
-                    normalized_result = response_model.model_validate(result).model_dump()
+                    normalized_result = _validate_completed_batch(
+                        result, response_model=response_model,
+                        valid_chunk_ids=set(batch_ids), batch_id=batch_id,
+                    )
                     combined_result = _merge_catalog_batch_fragments(
                         preserved_content, normalized_result,
                     )
@@ -3480,18 +3816,45 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                         valid_chunk_ids=set(batch_ids),
                         batch_id=batch_id,
                     )
-                except (DeepSeekIncompleteError, DeepSeekValidationError) as exc:
+                except (DeepSeekIncompleteError, DeepSeekValidationError,
+                        OpenAIIncompleteError, OpenAIValidationError, ValidationError) as exc:
+                    raw_output = getattr(exc, "partial_output", "")
+                    failed_value = result if isinstance(exc, ValidationError) else None
+                    retry_diagnostics = _catalog_output_diagnostics(exc, raw_output, failed_value)
                     checkpoint = _recover_catalog_checkpoint(
-                        exc.partial_output, require_profile=include_profile
+                        raw_output or (json.dumps(failed_value, default=str) if failed_value is not None else ""),
+                        require_profile=False,
                     )
-                    recovered_count = len((checkpoint or {}).get("tasks") or [])
+                    recovered: dict[str, Any] = {}
+                    if checkpoint is not None:
+                        checkpoint.pop("recovered_truncated_checkpoint", None)
+                        if not include_profile:
+                            checkpoint.pop("assessment_profile", None)
+                        try:
+                            recovered = _validate_completed_batch(
+                                checkpoint, response_model=_CatalogRetryCheckpoint,
+                                valid_chunk_ids=set(batch_ids), batch_id=batch_id,
+                                checkpoint=True,
+                            )
+                        except CatalogBatchValidationError as checkpoint_error:
+                            recovered = checkpoint_error.preserved
+                            retry_diagnostics.extend(checkpoint_error.diagnostics)
+                        except ValidationError:
+                            logger.warning("Rejected invalid catalog checkpoint | batch=%s", batch_id)
+                        preserved_content = _merge_catalog_batch_fragments(preserved_content, recovered, strict=False)
+                    recovered_count = len(recovered.get("tasks") or [])
+                    errors = "; ".join(
+                        f"{issue.get('field', 'root')}: {issue['reason']}"
+                        + (f" (actual length {issue['actual_length']})" if "actual_length" in issue else "")
+                        for issue in retry_diagnostics
+                    )
                     last_reason = (
-                        f"{type(exc).__name__}; recovered {recovered_count} complete tasks "
-                        "from a truncated checkpoint"
+                        f"{type(exc).__name__}: {errors}; recovered {recovered_count} complete tasks "
+                        "from the rejected response"
                     )
                 except CatalogBatchValidationError as exc:
                     preserved_content = _merge_catalog_batch_fragments(
-                        preserved_content, exc.preserved,
+                        preserved_content, exc.preserved, strict=False,
                     )
                     retry_diagnostics = list(exc.diagnostics)
                     last_reason = (
@@ -3502,8 +3865,13 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                             for item in exc.diagnostics
                         }))
                     )
-                except (ValidationError, ValueError, TypeError) as exc:
+                except (ValueError, TypeError) as exc:
                     last_reason = f"invalid completion contract: {exc}"
+                    retry_diagnostics = [{"field": "root", "reason": str(exc)}]
+                    if normalized_result is not None:
+                        preserved_content = _merge_catalog_batch_fragments(
+                            preserved_content, {**normalized_result, "batch_complete": False}, strict=False,
+                        )
                 else:
                     _write_compiler_cache(batch_key, value)
                     usage = dict(getattr(batch_client, "last_usage", None) or {})
@@ -3511,7 +3879,7 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                     usage["compiler_duration_ms"] = round(
                         (time.perf_counter() - batch_started) * 1000, 3
                     )
-                    return batch_index, value, usage, False
+                    return batch_index, value, usage, False, None
                 if callable(is_cancelled) and is_cancelled():
                     raise CatalogCompilationCancelled(
                         f"Assessment Catalog compilation cancelled after incomplete batch "
@@ -3521,7 +3889,10 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                     "Retrying incomplete assessment catalog batch | batch=%d | attempt=%d/%d | reason=%s",
                     batch_index + 1, attempt, max_attempts, last_reason,
                 )
-            raise CatalogBatchIncompleteError(batch_index, max_attempts, last_reason)
+            if preserved_content.get("tasks") or preserved_content.get("fitb_bank") or preserved_content.get("assessment_profile"):
+                _write_compiler_cache(checkpoint_key, {"content": preserved_content, "diagnostics": retry_diagnostics})
+            failure = CatalogBatchIncompleteError(batch_index, max_attempts, last_reason)
+            return batch_index, preserved_content, {"catalog_batch_attempts": max_attempts}, False, failure
 
         completed: dict[int, tuple[dict[str, Any], dict[str, Any], bool]] = {}
         workers = min(config.MAX_PARALLEL_CATALOG_CALLS, len(batches))
@@ -3531,22 +3902,14 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                 for index, batch in enumerate(batches)
             }
             for future in as_completed(futures):
-                index, value, usage, cache_hit = future.result()
+                index, value, usage, cache_hit, failure = future.result()
                 completed[index] = (value, usage, cache_hit)
+                if failure is not None:
+                    failures[index] = failure
 
         raw = _merge_catalog_batches([
             completed[index][0] for index in range(len(batches))
         ])
-        if raw.get("catalog_compilation_complete") is not True:
-            incomplete = [
-                str(index + 1) for index in range(len(batches))
-                if completed[index][0].get("batch_complete") is not True
-            ]
-            raise CatalogBatchIncompleteError(
-                int(incomplete[0]) - 1 if incomplete else 0,
-                int(config.CATALOG_BATCH_MAX_ATTEMPTS),
-                f"merged catalog contains incomplete batches: {', '.join(incomplete) or 'unknown'}",
-            )
         compiler_usage = {
             "batch_count": len(batches),
             "batch_cache_hits": sum(
@@ -3556,12 +3919,20 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
         }
         if isinstance(raw, dict) and raw.get("catalog_compilation_complete") is True:
             _write_compiler_cache(compiler_key, raw)
+        elif failures:
+            raw["unresolved_batches"] = [
+                {"batch_id": f"batch_{index + 1}", "reason": failures[index].reason,
+                 "child_ids": [str(chunk["child_id"]) for chunk in batches[index]]}
+                for index in sorted(failures)
+            ]
     if isinstance(raw, dict):
         profile = raw.setdefault("assessment_profile", {})
         if isinstance(profile, dict):
             profile["subject"] = subject
             profile["domain"] = "STEM" if domain_type == "stem" else "NON_STEM"
-    if not isinstance(raw, dict) or raw.get("catalog_compilation_complete") is not True:
+    if not isinstance(raw, dict) or (
+        raw.get("catalog_compilation_complete") is not True and not raw.get("unresolved_batches")
+    ):
         raise CatalogBatchIncompleteError(
             0, int(config.CATALOG_BATCH_MAX_ATTEMPTS),
             "catalog compilation did not produce a complete merged result",
@@ -3575,6 +3946,24 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
             getattr(client, "last_usage", None) if client is not None else {}
         ),
     )
+    if raw.get("unresolved_batches"):
+        payload["unresolved_batches"] = raw["unresolved_batches"]
+        insufficiencies = _partial_catalog_preflight(payload, state)
+        if insufficiencies:
+            failed = failures[min(failures)]
+            raise CatalogBatchIncompleteError(
+                failed.batch_index, failed.attempts,
+                failed.reason, insufficiencies=insufficiencies,
+            )
+        payload["partial_catalog_preflight_passed"] = True
+        labels = ", ".join(batch["batch_id"] for batch in payload["unresolved_batches"])
+        return {
+            "assessment_catalog": payload, "assessment_catalog_key": key,
+            "assessment_catalog_cache_hit": False, "assessment_compiler_cache_hit": False,
+            "planner_context": "",
+            "warnings": [*(state.get("warnings") or []),
+                         f"Catalog compilation left {labels} unresolved. The validated Catalog passed exam preflight."],
+        }
     if not payload["tasks"] and not payload["fitb_bank"]:
         # Compatibility for legacy/local test doubles that still return the
         # former planner contract. Production structured output cannot omit
@@ -3782,11 +4171,30 @@ def materialize_plan_item(
         "concept_to_test": idea,
         "subject": subject if subject is not None else task.get("subject"),
     }
-    variation = _effective_variation(
-        task, _slot_question_type(slot_id), selected_variation_id
-    )
-    if variation is not None:
+    qtype = _slot_question_type(slot_id)
+    if qtype:
+        eligible = eligible_task_variations(task, qtype)
+        if selected_variation_id:
+            variation = next((
+                candidate for candidate in eligible
+                if str(candidate.get("variation_id") or "") == str(selected_variation_id)
+            ), None)
+            if variation is None:
+                raise ValueError(
+                    f"No eligible {qtype} variation {selected_variation_id} for slot {slot_id}"
+                )
+        else:
+            variation = _effective_variation(task, qtype)
+        if variation is None:
+            raise ValueError(f"No eligible {qtype} variation for slot {slot_id}")
         _apply_effective_variation(item, task, variation)
+    else:
+        # Legacy/test callers may use a free-form slot ID with no type. Keep
+        # the historical self-contained-variation behavior for those, while
+        # typed production slots fail closed above.
+        variation = _effective_variation(task, None, selected_variation_id)
+        if variation is not None:
+            _apply_effective_variation(item, task, variation)
     return item
 
 
@@ -3901,6 +4309,37 @@ def build_planner_index(catalog: dict[str, Any]) -> list[dict[str, Any]]:
     return index
 
 
+def variation_assessment_signature(
+    task: dict[str, Any], variation: dict[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Question-type-independent identity of the work being assessed.
+
+    Task IDs include compiler organization and can differ for the same learning
+    objective.  Allocation uses this semantic signature to prefer a genuinely
+    different objective, while distinct operations, targets, relationships,
+    constraints, representations, or applications remain eligible variations.
+    Numerical example values and response format are intentionally excluded.
+    """
+    variation = variation or {}
+    relationship = (
+        variation.get("equation_structure")
+        or task.get("relationship")
+        or task.get("equation_structure")
+        or ""
+    )
+    relationship_key = formula_semantic_key(relationship) or relationship
+    constraints = variation.get("constraints") or task.get("validity_constraints") or []
+    return (
+        _normalized(variation.get("concept") or task.get("concept")),
+        _normalized(variation.get("operation") or task.get("task_operation")),
+        _normalized(variation.get("target") or task.get("target")),
+        _normalized(relationship_key),
+        _normalized(sorted(_normalized(value) for value in constraints)),
+        _normalized(variation.get("representation")),
+        _normalized(variation.get("application") or task.get("scenario_family")),
+    )
+
+
 def _backup_assignment_refs(
     candidates: list[tuple[int, dict[str, Any], str, dict[str, Any]]],
     primary_task_id: str, primary_variation_id: str, requested_difficulty: str,
@@ -3925,9 +4364,15 @@ def _backup_assignment_refs(
         eligible, question_type=qtype, requested_difficulty=requested_difficulty,
         task_usage=task_usage,
     )
+    represented_signatures = {
+        variation_assessment_signature(item, item.get("selected_variation") or {})
+        for item in (represented_items or [])
+    }
     backups: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for _position, task, level, variation in ranked:
+        if variation_assessment_signature(task, variation) in represented_signatures:
+            continue
         key = (
             str(task.get("task_id") or ""),
             str(variation.get("variation_id") or ""),
@@ -3953,10 +4398,11 @@ def _backup_assignment_refs(
 
 def allocate_catalog_plan(
     catalog: dict[str, Any], tasks: list[tuple[str, int]], num_models: int,
-    difficulty: str,
+    difficulty: str, *, preflight: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if (
         catalog.get("catalog_compilation_complete") is not True
+        and not (preflight or catalog.get("partial_catalog_preflight_passed") is True)
         and (
             "catalog_compilation_complete" in catalog
             or "catalog_version" in catalog
@@ -4015,6 +4461,7 @@ def allocate_catalog_plan(
         ] = {}
         # One shared order only: type eligibility (already filtered), global
         # Task ID usage, difficulty distance, then deterministic IDs.
+        allocated_semantics: set[tuple[str, ...]] = set()
         live_task_usage = dict(task_usage_count)
         for slot in ordered_slots:
             qtype = slot[0]
@@ -4024,7 +4471,15 @@ def allocate_catalog_plan(
             )
             if not ranked:
                 continue
-            _position, chosen, level, variation = ranked[0]
+            distinct = [
+                candidate for candidate in ranked
+                if variation_assessment_signature(candidate[1], candidate[3])
+                not in allocated_semantics
+            ]
+            # Preserve completion when the Catalog is genuinely exhausted;
+            # downstream reuse metadata and diversity handling remain intact.
+            _position, chosen, level, variation = (distinct or ranked)[0]
+            allocated_semantics.add(variation_assessment_signature(chosen, variation))
             assignment[slot] = (chosen, level, variation)
             task_id = str(chosen.get("task_id") or "")
             live_task_usage[task_id] = live_task_usage.get(task_id, 0) + 1
@@ -4035,6 +4490,8 @@ def allocate_catalog_plan(
                     entries = [
                         entry for entry in catalog.get("fitb_bank") or []
                         if entry.get("fitb_entry_id")
+                        and is_pure_text_fitb_value(entry.get("answer"))
+                        and is_pure_text_fitb_value(entry.get("clue_basis"))
                         and not entry.get("alias_of_fitb_entry_id")
                     ]
                     if not entries:

@@ -26,7 +26,7 @@ from app.offline.structure_store import build_structure_payload
 from app.online.exam_builder import (
     generate_exams, immutable_exam_request, request_fingerprint,
 )
-from app.online.assessment_catalog import CatalogCompilationCancelled
+from app.online.assessment_catalog import CatalogBatchIncompleteError, CatalogCompilationCancelled
 from app.online.eval_stats import summarize_pipeline_outcomes
 from app.metrics import increment, observe
 from app.online.diagnostics import record_optional_failure
@@ -201,6 +201,8 @@ def _error_code(exc: BaseException) -> str:
         seen.add(id(current))
         if isinstance(current, (TimeoutError, SoftTimeLimitExceeded)):
             return "TIMEOUT"
+        if isinstance(current, CatalogBatchIncompleteError) and current.insufficiencies:
+            return "CATALOG_INSUFFICIENT"
         if isinstance(current, ParserError) and str(current).startswith(
             "Invalid LlamaParse JSON:"
         ):
@@ -283,6 +285,8 @@ def _record_terminal_evaluation(
 
 def _public_error_message(exc: BaseException, operation: str) -> str:
     code = _error_code(exc)
+    if code == "CATALOG_INSUFFICIENT" and isinstance(exc, CatalogBatchIncompleteError):
+        return ("Assessment Catalog could not cover the requested exam: " + "; ".join(exc.insufficiencies))[:500]
     if code == "TIMEOUT":
         return f"{operation} timed out"
     if code == "PROVIDER_UNAVAILABLE":
