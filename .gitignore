@@ -10,6 +10,7 @@ tmp/
 *.log
 .idea/
 /artifacts/
+/.catalog-new-method-testing/
 
 # Generated forensic/replay material and local database backups.  These can
 # contain production-derived content, checkpoints, exports, or credentials and
