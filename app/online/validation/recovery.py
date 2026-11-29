@@ -816,7 +816,7 @@ def _repair_invalid_questions_serial(state: Dict[str, Any]) -> Dict[str, Any]:
                     preflight_verdict, _ = reconcile_repair_conflicts(
                         qtype, preflight_verdict, original_question,
                     )
-                route = build_repair_route(qtype, preflight_verdict)
+                route = build_repair_route(qtype, preflight_verdict, allow_evidence_narrowing=True)
             if route_metadata_available and (
                 str(route.get("status") or "") != "READY" or not route.get("steps")
             ):
@@ -1595,6 +1595,7 @@ def _repair_invalid_questions_serial(state: Dict[str, Any]) -> Dict[str, Any]:
                     content_repair_calls_used=int(repair_calls.get(slot_id) or 0),
                     failed_repair_attempts_used=int(failures.get(slot_id) or 0),
                     repeated_defect=verdict.get("repeated_defect"),
+                    allow_evidence_narrowing=selected_strategy == "REPAIR",
                 )
                 repair_calls[slot_id] = int(
                     outcome.get("content_repair_calls", repair_calls.get(slot_id) or 0)
@@ -2145,6 +2146,7 @@ def _ensure_recovery_v3_decisions(
             )
         repair_route = build_repair_route(
             str(target.get("question_type") or ""), route_verdict,
+            allow_evidence_narrowing=True,
         )
         contexts.append({
             "question_id": decision_id, "slot_id": slot_id, "model_number": mn,

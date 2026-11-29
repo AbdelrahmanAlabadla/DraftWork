@@ -543,8 +543,6 @@ def _issue_agents(issue: dict[str, Any], qtype: str) -> list[str]:
         return list(spec["agents"])
 
     if role == "grounding":
-        if code == "insufficient_evidence":
-            return []
         routed: list[str] = []
         if fields & prompt_fields:
             routed.append("question")
@@ -763,10 +761,11 @@ def _field_owner(field: str, qtype: str) -> str | None:
     return None
 
 
-def build_repair_route(qtype: str, verdict: dict[str, Any]) -> dict[str, Any]:
+def build_repair_route(
+    qtype: str, verdict: dict[str, Any], *, allow_evidence_narrowing: bool = False,
+) -> dict[str, Any]:
     issues = _stable_issues(verdict)
     unsupported: list[dict[str, Any]] = []
-    blocked: list[dict[str, Any]] = []
     by_agent: dict[str, list[dict[str, Any]]] = defaultdict(list)
     fields_by_agent: dict[str, set[str]] = defaultdict(set)
     dependent_agents: set[str] = set()
@@ -776,6 +775,15 @@ def build_repair_route(qtype: str, verdict: dict[str, Any]) -> dict[str, Any]:
     if conflicts:
         return {"status": "REPAIR_CONFLICT", "steps": [], "issues": issues,
                 "conflicts": conflicts, "unsupported": []}
+
+    blocked = [issue for issue in issues if (
+        issue.get("validator") == "grounding" and issue.get("failure_code") == "insufficient_evidence"
+        and (not allow_evidence_narrowing or not issue.get("fields_to_fix")
+             or not all(_field_root(field) in _all_fields(qtype) for field in issue["fields_to_fix"]))
+    )]
+    if blocked:
+        return {"status": "VALIDATION_BLOCKED", "steps": [], "issues": issues,
+                "conflicts": [], "unsupported": blocked}
 
     if qtype == "true_false":
         requested_roots = {
@@ -821,9 +829,6 @@ def build_repair_route(qtype: str, verdict: dict[str, Any]) -> dict[str, Any]:
         role, code = str(issue.get("validator") or ""), str(issue.get("failure_code") or "")
         if role in ROLE_FAILURE_CODES and code not in ROLE_FAILURE_CODES[role]:
             unsupported.append(issue)
-            continue
-        if role == "grounding" and code == "insufficient_evidence":
-            blocked.append(issue)
             continue
         agents = _issue_agents(issue, qtype)
         if not agents:
@@ -897,9 +902,6 @@ def build_repair_route(qtype: str, verdict: dict[str, Any]) -> dict[str, Any]:
             fields_by_agent.pop(agent, None)
             dependent_agents.discard(agent)
 
-    if blocked:
-        return {"status": "VALIDATION_BLOCKED", "steps": [], "issues": issues,
-                "conflicts": [], "unsupported": blocked}
     if unsupported:
         return {"status": "ROUTING_BLOCKED", "steps": [], "issues": issues,
                 "conflicts": [], "unsupported": unsupported}
@@ -1293,6 +1295,7 @@ def repair_question_specialized(
     failed_repair_attempts_used: int = 0,
     repeated_defect: dict[str, Any] | None = None,
     client_factory: Callable[[str], object] | None = None,
+    allow_evidence_narrowing: bool = False,
 ) -> dict[str, Any]:
     from app.online.validation.questions import _build_by_id
 
@@ -1303,7 +1306,7 @@ def repair_question_specialized(
         verdict, reconciled_conflicts = reconcile_repair_conflicts(
             qtype, verdict, entry[2],
         )
-    route = build_repair_route(qtype, verdict)
+    route = build_repair_route(qtype, verdict, allow_evidence_narrowing=allow_evidence_narrowing)
     base_result = {
         "sent_ids": [], "repaired_ids": [], "failed_ids": [qid], "warnings": [],
         "repair_metadata": {}, "repair_route": [step.agent for step in route.get("steps") or []],
@@ -1391,7 +1394,8 @@ def repair_question_specialized(
             "precise_fields_to_fix": sorted({
                 str(field) for issue in step.issues
                 for field in issue.get("fields_to_fix") or []
-            }),            "immutable_task_contract": deepcopy(plan_item),
+            }),
+            "immutable_task_contract": deepcopy(plan_item),
             "assigned_child_chunks": [
                 {"chunk_id": chunk_id, "content": content}
                 for chunk_id, content in source_chunks.items()
@@ -1414,6 +1418,17 @@ def repair_question_specialized(
             "unit_policy_instruction": unit_policy_instruction(unit_policy),
             "repeated_defect": deepcopy(repeated_defect or {}),
         }
+        if allow_evidence_narrowing and any(
+            issue.get("validator") == "grounding" and issue.get("failure_code") == "insufficient_evidence"
+            for issue in route["issues"]
+        ):
+            payload["original_question"] = original
+            payload["evidence_narrowing_instruction"] = (
+                "Remove or correct only the unsupported content identified in the grounding findings. "
+                "Use only the assigned evidence and preserve the Catalog assignment, question type, "
+                "difficulty, and required reasoning. If the task cannot be supported without "
+                "changing those requirements, return the current values of the editable fields unchanged."
+            )
         while True:
             if content_calls >= config.MAX_CONTENT_REPAIR_CALLS_PER_SLOT:
                 base_result.update(

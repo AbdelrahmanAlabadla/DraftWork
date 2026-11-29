@@ -22,6 +22,10 @@ from app.llm.schemas import RecoveryDecisionResponse
 SYSTEM_PROMPT = """You are the existing Task Alignment reviewer performing Recovery V3 decisions.
 For every failed question choose exactly one strategy: REPAIR, SWITCH_VARIATION, SWITCH_TASK, or REGENERATE.
 REPAIR: the assigned task/variation is valid and defects are localized and correctable by the Repair Router.
+For insufficient evidence, choose REPAIR only if removing or correcting the unsupported content
+leaves the original assignment, question type, difficulty, and required reasoning supportable by
+the assigned evidence. Supply a viable replacement fallback when available. If the assignment
+itself is unsupported, choose SWITCH_VARIATION or SWITCH_TASK instead.
 SWITCH_VARIATION: the current variation cannot be repaired reliably, but an eligible alternative
 variation under the same Task ID is supplied and may resolve the failure.
 SWITCH_TASK: the current Task ID/variation is contradictory, unsupported, response-incompatible,
