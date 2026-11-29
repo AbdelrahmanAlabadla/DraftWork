@@ -553,7 +553,7 @@ _MATH_ENVIRONMENTS = frozenset({
 _BEGIN_ENV_RE = re.compile(r"\\begin\{([^}]+)\}")
 
 
-def _protect_math_segments(text: str) -> list[tuple[str, str]]:
+def _protect_math_segments(text: str, *, balanced_only: bool = False) -> list[tuple[str, str]]:
     """Scan text into prose/math spans, preserving malformed trailing math."""
     spans: list[tuple[str, str]] = []
     i = 0
@@ -584,15 +584,32 @@ def _protect_math_segments(text: str) -> list[tuple[str, str]]:
                 env = env_match.group(1)
                 end_token = rf"\end{{{env}}}"
                 end = text.find(end_token, env_match.end())
+                if end < 0 and balanced_only:
+                    i = env_match.end()
+                    continue
                 end = len(text) if end < 0 else end + len(end_token)
                 add_math(i, end)
                 i = end
                 continue
         if opener:
             search = i + len(opener)
+            if balanced_only and opener == "$" and (
+                re.match(r"\d[\d,.]*[ \t]+[^\W\d_]{2,}\b", text[search:])
+                or search == len(text) or text[search].isspace()
+            ):
+                i = search
+                continue
             end = text.find(closer, search)
-            while end >= 0 and end > 0 and text[end - 1] == "\\" and closer == "$":
+            while end >= 0 and closer == "$" and (
+                text[end - 1] == "\\" or (balanced_only and (
+                    end == search or text[end - 1].isspace()
+                    or (end + 1 < len(text) and text[end + 1].isdigit())
+                ))
+            ):
                 end = text.find(closer, end + len(closer))
+            if balanced_only and (end < 0 or (opener == "$" and "\n" in text[search:end])):
+                i = search
+                continue
             end = len(text) if end < 0 else end + len(closer)
             add_math(start, end)
             i = end
@@ -1048,7 +1065,7 @@ def _strip_punct_word(token: str) -> str:
 
 
 def _normalize_sentence(sentence: str) -> str:
-    return re.sub(r"[\W_]+", "", sentence.lower(), flags=re.UNICODE)
+    return _integrity_text(sentence)
 
 
 def _is_junk_sentence(sentence: str) -> bool:
@@ -1686,8 +1703,26 @@ def _dedupe_across_levels(
         item.title = title
 
 
+def _collapse_whitespace(value: str) -> str:
+    return re.sub(r"\s+", " ", value).strip()
+
+
 def _integrity_text(value: str) -> str:
-    return re.sub(r"\s+", " ", value or "").strip()
+    """Compare source prose with its rendered emphasis markers removed."""
+    if not value or ("*" not in value and "_" not in value):
+        return _collapse_whitespace(value or "")
+    parts = []
+    for kind, part in _protect_math_segments(value, balanced_only=True):
+        if kind != "math":
+            part = _DECORATIVE_EMPHASIS_RE.sub(lambda match: match["body"] or match["under_body"], part)
+        parts.append(part)
+    return _collapse_whitespace("".join(parts))
+
+
+_DECORATIVE_EMPHASIS_RE = re.compile(
+    r"(?<![\w*\\])(?P<marker>\*{1,3})(?P<body>[^*\s](?:[^*\n]*?[^*\s])?)(?P=marker)(?![\w*])"
+    r"|(?<![\w\\])(?P<under>_{1,3})(?P<under_body>[^_\s](?:[^_\n]*?[^_\s])?)(?P=under)(?!\w)"
+)
 
 
 _MATH_LINE_RE = re.compile(
@@ -1707,12 +1742,6 @@ def _source_math_spans(value: str) -> list[str]:
     return spans
 
 
-def _protected_source_unit(unit: Paragraph) -> bool:
-    if unit.item_type == "table" or unit.atomic_id:
-        return True
-    return bool(_source_math_spans(unit.text))
-
-
 def _expected_child_source_text(unit: Paragraph) -> str:
     """Canonical source form expected after safe child-level normalization."""
     value = unit.text if unit.item_type == "table" else strip_list_markers(unit.text)
@@ -1726,14 +1755,34 @@ def _source_unit_represented(unit: Paragraph, child_bodies: list[str]) -> bool:
     if any(expected in body for body in child_bodies):
         return True
     pieces = [
-        _integrity_text(piece)
-        for piece in split_sentences(strip_list_markers(unit.text))
-        if _integrity_text(piece)
+        _collapse_whitespace(piece)
+        for piece in split_sentences(expected)
+        if piece.strip()
     ]
     return bool(pieces) and all(any(piece in body for body in child_bodies) for piece in pieces)
 
 
-def _recover_protected_source_units(
+def _source_loss(unit: Paragraph, child_bodies: list[str], exact_bodies: list[str]) -> str | None:
+    source = unit.text if unit.item_type == "table" else strip_list_markers(unit.text)
+    # A preceding dollar or malformed delimiter can change how the Markdown is
+    # interpreted in a child. An exact match still proves the source is present.
+    exact = _collapse_whitespace(source)
+    if any(exact in body for body in exact_bodies):
+        return None
+    expected = _expected_child_source_text(unit)
+    if not expected:
+        return None
+    if unit.item_type == "table" or unit.atomic_id:
+        if not any(expected in body for body in child_bodies):
+            return "processing-induced source loss"
+    elif any(not any(span in body for body in child_bodies) for span in _source_math_spans(unit.text)):
+        return "processing-induced source loss"
+    if not _source_unit_represented(unit, child_bodies):
+        return "child source representation loss"
+    return None
+
+
+def _recover_source_units(
     parents: list[ParentChunk], children: list[ChildChunk]
 ) -> list[dict[str, Any]]:
     """Rebuild affected parent children in place when integrity is incomplete.
@@ -1749,21 +1798,11 @@ def _recover_protected_source_units(
     affected: dict[str, list[int]] = {}
     for parent in parents:
         siblings = by_parent.setdefault(parent.parent_id, [])
+        exact_text = [_collapse_whitespace(child.content) for child in siblings]
+        sibling_text = [_integrity_text(child.content) for child in siblings]
         for unit in parent.source_items or []:
-            if not _protected_source_unit(unit):
-                continue
-            expected = _expected_child_source_text(unit)
-            sibling_text = [_integrity_text(child.content) for child in siblings]
-            whole_required = unit.item_type == "table" or bool(unit.atomic_id)
-            math_spans = _source_math_spans(unit.text)
-            intact = (
-                any(expected in body for body in sibling_text)
-                if whole_required
-                else all(any(span in body for body in sibling_text) for span in math_spans)
-            )
-            if expected and intact:
-                continue
-            affected.setdefault(parent.parent_id, []).append(unit.order)
+            if _source_loss(unit, sibling_text, exact_text):
+                affected.setdefault(parent.parent_id, []).append(unit.order)
 
     if not affected:
         return diagnostics
@@ -1793,7 +1832,10 @@ def _recover_protected_source_units(
 
         rebuilt: list[ChildChunk] = []
         for index, pack in enumerate(packs):
-            content = _group_content(pack)
+            content = "\n\n".join(
+                unit.text if unit.item_type == "table" else strip_list_markers(unit.text)
+                for unit in pack
+            ).strip()
             pages = [unit.page for unit in pack if unit.page is not None]
             role = "table" if any(unit.item_type == "table" for unit in pack) else parent.content_role
             rebuilt.append(ChildChunk(
@@ -1815,7 +1857,7 @@ def _recover_protected_source_units(
             ))
         rebuilt_by_parent[parent.parent_id] = rebuilt
         diagnostics.append({
-            "code": "protected_source_reconstruction",
+            "code": "source_reconstruction",
             "parent_id": parent.parent_id,
             "source_orders": sorted(set(missing_orders)),
             "replaced_children": len(by_parent.get(parent.parent_id, [])),
@@ -1847,7 +1889,7 @@ def _word_overlap(a: str, b: str) -> int:
     bw = b.split()
     overlap = 0
     for k in range(1, min(len(aw), len(bw)) + 1):
-        if aw[-k:] == bw[:k]:
+        if aw[-k:] == bw[:k] and any(word not in {"|", r"\|"} for word in bw[:k]):
             overlap = k
     return overlap
 
@@ -1896,37 +1938,22 @@ def verify_chunk_invariants(chunks: dict[str, Any]) -> list[str]:
     # sequence; protected units additionally remain whole.
     for parent in parents:
         pid = parent.get("parent_id")
-        sibling_text = [_integrity_text(c.get("content", "")) for c in by_parent.get(pid, [])]
+        bodies = [c.get("content", "") for c in by_parent.get(pid, [])]
+        exact_text = [_collapse_whitespace(body) for body in bodies]
+        sibling_text = [_integrity_text(body) for body in bodies]
         for source in parent.get("source_items") or []:
-            source_text = str(source.get("text") or "")
             source_type = source.get("type") or source.get("effective_type")
-            atomic_id = source.get("atomic_id")
-            protected = source_type == "table" or bool(atomic_id) or bool(
-                _source_math_spans(source_text)
-            )
             source_unit = Paragraph(
-                text=source_text,
+                text=str(source.get("text") or ""),
                 page=source.get("page"),
                 item_type=source_type or "text",
                 order=int(source.get("order") or 0),
-                atomic_id=atomic_id,
+                atomic_id=source.get("atomic_id"),
             )
-            expected = _expected_child_source_text(source_unit)
-            whole_required = source_type == "table" or bool(atomic_id)
-            math_spans = _source_math_spans(source_text)
-            intact = (
-                any(expected in body for body in sibling_text)
-                if whole_required
-                else all(any(span in body for body in sibling_text) for span in math_spans)
-            )
-            if protected and expected and not intact:
+            loss = _source_loss(source_unit, sibling_text, exact_text)
+            if loss:
                 warnings.append(
-                    "FATAL processing-induced source loss "
-                    f"parent={pid} source_order={source.get('order')} type={source_type}"
-                )
-            elif expected and not _source_unit_represented(source_unit, sibling_text):
-                warnings.append(
-                    "FATAL child source representation loss "
+                    f"FATAL {loss} "
                     f"parent={pid} source_order={source.get('order')} type={source_type}"
                 )
     return warnings
@@ -2226,7 +2253,7 @@ def build_semantic_structure(
             build_children(parent, sentence_vecs=sentence_vecs.get(parent.parent_id))
         )
 
-    integrity_diagnostics = _recover_protected_source_units(parents, children)
+    integrity_diagnostics = _recover_source_units(parents, children)
 
     child_counts = Counter(c.parent_id for c in children)
     for c in children:

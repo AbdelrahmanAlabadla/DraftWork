@@ -19,7 +19,7 @@ from app.file_validation import InvalidPdfError, validate_pdf
 from app.jobs.celery_app import celery_app
 from app.cleanup import run_cleanup
 from app.logging_conf import get_logger, set_job_context, set_request_id
-from app.offline.pipeline import PipelineCancelled, run_pipeline
+from app.offline.pipeline import PipelineCancelled, SourceIntegrityError, run_pipeline
 from app.offline.parser import ParserError
 from app.offline.chunk_store import ChunkStore
 from app.offline.structure_store import build_structure_payload
@@ -476,11 +476,17 @@ def ingest_document(self: Task, job_id: str) -> dict[str, Any]:
             exc_info=True,
             extra={"event": "job_failed", "stage": "failed"},
         )
-        if self.request.retries < self.max_retries:
+        if not isinstance(exc, SourceIntegrityError) and self.request.retries < self.max_retries:
             repositories.retry_job(job_id, _error_code(exc), _public_error_message(exc, "Document processing"), claim_generation=claim_generation)
             increment("genexam_jobs", type="document_ingestion", status="retrying")
             raise self.retry(exc=exc, countdown=15 * (2 ** self.request.retries))
-        repositories.fail_job(job_id, _error_code(exc), _public_error_message(exc, "Document processing"), claim_generation=claim_generation)
+        if isinstance(exc, SourceIntegrityError):
+            repositories.fail_job(
+                job_id, "SOURCE_INTEGRITY_FAILED", "Document processing could not preserve all source content.",
+                claim_generation=claim_generation,
+            )
+        else:
+            repositories.fail_job(job_id, _error_code(exc), _public_error_message(exc, "Document processing"), claim_generation=claim_generation)
         increment("genexam_jobs", type="document_ingestion", status="failed")
         return {"job_id": job_id, "status": "failed"}
 

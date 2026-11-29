@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
 
 from app.jobs import tasks
 from app.api import job_routes
@@ -27,7 +30,8 @@ def test_section_projection_matches_frontend_contract():
     assert payload["sections"][0]["subsections"][0]["title"] == "Substitution"
 
 
-def test_ingestion_publishes_section_projection_not_raw_chunks(monkeypatch, tmp_path):
+@pytest.mark.parametrize("integrity_failure", [False, True])
+def test_ingestion_publishes_section_projection_not_raw_chunks(monkeypatch, tmp_path, integrity_failure):
     captured = {}
 
     class Storage:
@@ -53,12 +57,22 @@ def test_ingestion_publishes_section_projection_not_raw_chunks(monkeypatch, tmp_
     monkeypatch.setattr(tasks, "get_file_storage", lambda: Storage())
     monkeypatch.setattr(tasks, "validate_pdf", lambda *_args: None)
     monkeypatch.setattr(tasks, "_heartbeat", lambda *_args: nullcontext())
-    monkeypatch.setattr(tasks, "run_pipeline", lambda *_a, **_k: {
-        "document_id": "doc-1", "structure_data": _canonical_structure()
-    })
+    process = Mock(return_value={"document_id": "doc-1", "structure_data": _canonical_structure()})
+    if integrity_failure:
+        process.side_effect = tasks.SourceIntegrityError("Missing source material")
+    fail, retry = Mock(), Mock()
+    monkeypatch.setattr(tasks.repositories, "fail_job", fail)
+    monkeypatch.setattr(tasks.ingest_document, "retry", retry)
+    monkeypatch.setattr(tasks, "run_pipeline", process)
 
     result = tasks.ingest_document.run("job-1")
 
+    if integrity_failure:
+        assert result == {"job_id": "job-1", "status": "failed"}
+        assert fail.call_args.args[1] == "SOURCE_INTEGRITY_FAILED"
+        retry.assert_not_called()
+        assert not captured
+        return
     assert result == {"job_id": "job-1", "status": "completed"}
     assert "sections" in captured["value"]
     assert "parents" not in captured["value"]

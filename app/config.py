@@ -238,7 +238,7 @@ EMBEDDING_BATCH_SIZE: int = max(
 # output contract changed.  The embedding fingerprint also contains the model
 # name and vector dimension, so changing either invalidates processed artifacts.
 PARSER_PIPELINE_VERSION: str = _env("PARSER_PIPELINE_VERSION", "llamaparse-v2-canonical-items") or "llamaparse-v2-canonical-items"
-CHUNKER_PIPELINE_VERSION: str = _env("CHUNKER_PIPELINE_VERSION", "semantic-v5-restored-integrity") or "semantic-v5-restored-integrity"
+CHUNKER_PIPELINE_VERSION: str = _env("CHUNKER_PIPELINE_VERSION", "semantic-v7-source-formatting") or "semantic-v7-source-formatting"
 EMBEDDING_PIPELINE_VERSION: str = _env("EMBEDDING_PIPELINE_VERSION", "dense-sparse-v1") or "dense-sparse-v1"
 GENERATION_PIPELINE_VERSION: str = _env(
     "GENERATION_PIPELINE_VERSION", "slot-generation-v2"
