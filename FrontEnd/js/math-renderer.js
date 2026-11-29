@@ -100,8 +100,14 @@ export function toMathLatex(source) {
     .join(String.raw`\quad `);
 }
 
+export function normalizeMathDelimiters(source) {
+  return String(source ?? "")
+    .replace(/(?<!\\)\\\\\[((?:(?!\\[\[\]])[\s\S])*?)(?<!\\)\\\\\]/g, (_match, body) => "\\[" + body + "\\]")
+    .replace(/(?<!\\)\\\\\(((?:(?!\\[()])[\s\S])*?)(?<!\\)\\\\\)/g, (_match, body) => "\\(" + body + "\\)");
+}
+
 export function splitEquationContent(source) {
-  const text = String(source ?? "").trim();
+  const text = normalizeMathDelimiters(source).trim();
   const parts = [];
   const display = /\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|(?<!\$)\$([^$\n]+?)\$(?!\$)/g;
   let start = 0;

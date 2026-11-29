@@ -37,6 +37,10 @@ class PipelineCancelled(PipelineError):
     pass
 
 
+class SourceIntegrityError(PipelineError):
+    """The chunker could not represent all required source material."""
+
+
 def run_pipeline(
     file_path: str | Path,
     document_id: str,
@@ -180,7 +184,7 @@ def run_pipeline(
                 logger.warning("  - %s", warning)
             fatal = [warning for warning in warnings if warning.startswith("FATAL ")]
             if fatal:
-                raise PipelineError(
+                raise SourceIntegrityError(
                     "Processed document failed source-integrity recovery; existing stored data was retained"
                 )
         else:

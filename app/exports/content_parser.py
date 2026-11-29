@@ -17,6 +17,7 @@ import re
 from typing import Any
 
 from app.exports.math_renderer import latex_to_plain_text
+from app.llm.math_strings import normalize_math_delimiters
 
 IR_VERSION = "1.0"
 
@@ -206,12 +207,33 @@ def _is_markdown_separator(line: str) -> bool:
     return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in cells)
 
 
+def _labelled_numeric_row(line: str, cells: list[str]) -> bool:
+    return (
+        line.strip().startswith("|") and line.strip().endswith("|")
+        and len(cells) >= 3 and any(char.isalpha() for char in cells[0])
+        and all(re.fullmatch(r"[+-]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)", cell)
+                for cell in cells[1:])
+    )
+
+
 def parse_markdown_table(lines: list[str], start: int, *, language: str = "en") -> tuple[dict[str, Any], int] | None:
     if start + 1 >= len(lines):
         return None
-    if "|" not in lines[start] or not _is_markdown_separator(lines[start + 1]):
+    if "|" not in lines[start]:
         return None
     header_cells = _split_markdown_row(lines[start])
+    if not _is_markdown_separator(lines[start + 1]):
+        body = _split_markdown_row(lines[start + 1])
+        if (len(header_cells) != len(body)
+                or not _labelled_numeric_row(lines[start], header_cells)
+                or not _labelled_numeric_row(lines[start + 1], body)):
+            return None
+        return _table(
+            headers=[_cell_runs(cell, language=language) for cell in header_cells],
+            rows=[[_cell_runs(cell, language=language) for cell in body]],
+            align=["start"] * len(header_cells),
+            source="\n".join(lines[start:start + 2]),
+        ), start + 2
     separator = _split_markdown_row(lines[start + 1])
     align = []
     for cell in separator:
@@ -307,7 +329,7 @@ def _paragraph(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 def parse_rich_text(value: object, *, language: str = "en") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Parse prose, inline math, display math, Markdown tables and arrays."""
-    text = normalize_numerals(value or "")
+    text = normalize_math_delimiters(normalize_numerals(value or ""))
     blocks: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
 

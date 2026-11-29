@@ -19,14 +19,14 @@ from app.file_validation import InvalidPdfError, validate_pdf
 from app.jobs.celery_app import celery_app
 from app.cleanup import run_cleanup
 from app.logging_conf import get_logger, set_job_context, set_request_id
-from app.offline.pipeline import PipelineCancelled, run_pipeline
+from app.offline.pipeline import PipelineCancelled, SourceIntegrityError, run_pipeline
 from app.offline.parser import ParserError
 from app.offline.chunk_store import ChunkStore
 from app.offline.structure_store import build_structure_payload
 from app.online.exam_builder import (
-    generate_exams, immutable_exam_request, request_fingerprint,
+    UnsupportedExamRequestError, generate_exams, immutable_exam_request, request_fingerprint,
 )
-from app.online.assessment_catalog import CatalogCompilationCancelled
+from app.online.assessment_catalog import CatalogBatchIncompleteError, CatalogCompilationCancelled
 from app.online.eval_stats import summarize_pipeline_outcomes
 from app.metrics import increment, observe
 from app.online.diagnostics import record_optional_failure
@@ -68,6 +68,10 @@ def _question_shortage_warnings(
     warnings: list[dict[str, Any]] = []
     missing_ids = [str(value) for value in result.get("missing_slot_ids") or []]
     invalid_ids = [str(value) for value in result.get("invalid_slot_ids") or []]
+    planning_issues = {
+        issue.get("question_type"): issue for issue in result.get("planning_issues") or []
+        if isinstance(issue, dict)
+    }
     for qtype, count_per_model in tasks:
         requested = int(count_per_model) * int(num_models)
         produced = int(generated.get(qtype, 0))
@@ -91,6 +95,11 @@ def _question_shortage_warnings(
         ]
         if slot_ids:
             warning["missing_slot_ids"] = slot_ids
+        if issue := planning_issues.get(qtype):
+            supported = int(issue["supported_count"]) * int(num_models)
+            warning["catalog_supported_count"] = supported
+            warning["catalog_shortage_count"] = requested - supported
+            warning["catalog_shortage_reason"] = issue.get("reason")
         warnings.append(warning)
     return warnings
 
@@ -201,6 +210,8 @@ def _error_code(exc: BaseException) -> str:
         seen.add(id(current))
         if isinstance(current, (TimeoutError, SoftTimeLimitExceeded)):
             return "TIMEOUT"
+        if isinstance(current, CatalogBatchIncompleteError) and current.insufficiencies:
+            return "CATALOG_INSUFFICIENT"
         if isinstance(current, ParserError) and str(current).startswith(
             "Invalid LlamaParse JSON:"
         ):
@@ -282,7 +293,11 @@ def _record_terminal_evaluation(
 
 
 def _public_error_message(exc: BaseException, operation: str) -> str:
+    if isinstance(exc, UnsupportedExamRequestError):
+        return str(exc)
     code = _error_code(exc)
+    if code == "CATALOG_INSUFFICIENT" and isinstance(exc, CatalogBatchIncompleteError):
+        return ("Assessment Catalog could not cover the requested exam: " + "; ".join(exc.insufficiencies))[:500]
     if code == "TIMEOUT":
         return f"{operation} timed out"
     if code == "PROVIDER_UNAVAILABLE":
@@ -476,11 +491,17 @@ def ingest_document(self: Task, job_id: str) -> dict[str, Any]:
             exc_info=True,
             extra={"event": "job_failed", "stage": "failed"},
         )
-        if self.request.retries < self.max_retries:
+        if not isinstance(exc, SourceIntegrityError) and self.request.retries < self.max_retries:
             repositories.retry_job(job_id, _error_code(exc), _public_error_message(exc, "Document processing"), claim_generation=claim_generation)
             increment("genexam_jobs", type="document_ingestion", status="retrying")
             raise self.retry(exc=exc, countdown=15 * (2 ** self.request.retries))
-        repositories.fail_job(job_id, _error_code(exc), _public_error_message(exc, "Document processing"), claim_generation=claim_generation)
+        if isinstance(exc, SourceIntegrityError):
+            repositories.fail_job(
+                job_id, "SOURCE_INTEGRITY_FAILED", "Document processing could not preserve all source content.",
+                claim_generation=claim_generation,
+            )
+        else:
+            repositories.fail_job(job_id, _error_code(exc), _public_error_message(exc, "Document processing"), claim_generation=claim_generation)
         increment("genexam_jobs", type="document_ingestion", status="failed")
         return {"job_id": job_id, "status": "failed"}
 

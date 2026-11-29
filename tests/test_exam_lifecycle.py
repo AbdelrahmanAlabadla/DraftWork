@@ -196,6 +196,9 @@ def test_partial_exam_is_saved_with_shortage_and_same_id(monkeypatch):
         "generated": 0,
         "missing": 5,
         "reason": "missing_questions",
+        "catalog_supported_count": 0,
+        "catalog_shortage_count": 5,
+        "catalog_shortage_reason": "The unique catalog has too few distinct grounded tasks.",
     }
     assert saved["metadata"]["question_shortages"] == [shortage]
     assert saved["metadata"]["original_request"] == {

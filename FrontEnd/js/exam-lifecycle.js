@@ -90,7 +90,11 @@ export function renderPartialExamWarning(record = {}) {
     const qtype = translatedType === typeKey ? rawType.replaceAll("_", " ") : translatedType;
     const slots = (shortage.missing_slot_ids || []).join(", ");
     const base = t("warning.partial.item", { missing, qtype });
-    return slots ? `${base} (${slots})` : base;
+    const entry = slots ? `${base} (${slots})` : base;
+    const unsupported = Number(shortage.catalog_shortage_count || 0);
+    return unsupported > 0
+      ? `${entry}. ${t("warning.partial.catalog_shortage", { count: unsupported, qtype })}`
+      : entry;
   });
   const fallbackMessages = (record.warnings || [])
     .filter((item) => item && typeof item === "object" && item.type === "difficulty_fallback")

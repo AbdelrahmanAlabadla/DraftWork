@@ -533,6 +533,31 @@ def _item_kind(item: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _unlocated_chart_table_copies(items: list[dict[str, Any]]) -> set[int]:
+    """Identify identical adjacent chart transcriptions with one located original."""
+    copies: set[int] = set()
+    start = 0
+    while start < len(items):
+        item = items[start]
+        if _item_kind(item) != "table":
+            start += 1
+            continue
+        value = item_text(item)
+        end = start + 1
+        while end < len(items) and _item_kind(items[end]) == "table" and item_text(items[end]) == value:
+            end += 1
+        located = [index for index in range(start, end) if items[index].get("bBox") or items[index].get("layoutAwareBbox")]
+        if end - start > 1 and len(located) == 1:
+            box = items[located[0]].get("bBox")
+            if isinstance(box, dict) and box.get("label") == "chart" and all(
+                any(concern.get("type") == "layout_lvm_disagreement" for concern in (entry.get("parseConcerns") or []))
+                for entry in items[start:end]
+            ):
+                copies.update(index for index in range(start, end) if index != located[0])
+        start = end
+    return copies
+
+
 def clean_pages_with_stats(
     pages: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], CleaningStats]:
@@ -557,15 +582,22 @@ def clean_pages_with_stats(
 
     for page in pages:
         items_out: list[dict[str, Any]] = []
-        for item in page_items(page):
+        items = page_items(page)
+        table_copies = _unlocated_chart_table_copies(items)
+        for index, item in enumerate(items):
             raw = item_text(item)
             if not raw:
                 continue
             kind = _item_kind(item)
 
             if kind == "table":
-                base = _clean_table_text(raw)
                 stats.paragraphs_processed += 1
+                if index in table_copies:
+                    stats.paragraphs_removed += 1
+                    stats.duplicates_removed += 1
+                    stats.by_category[CATEGORY_DUPLICATE] += 1
+                    continue
+                base = _clean_table_text(raw)
                 if not base:
                     # Keep the raw representation and a diagnostic rather than
                     # silently discarding a malformed parser table.

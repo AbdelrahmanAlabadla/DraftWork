@@ -28,6 +28,7 @@ from app.llm.schemas import (
 from app.logging_conf import get_logger
 from app.online.assessment_catalog import (
     catalog_exhaustion_replacement,
+    fitb_comparison_key,
     is_pure_text_fitb_value,
     normalize_fitb_answer_key,
     selected_variation,
@@ -117,6 +118,10 @@ from app.online.prompts import (
 )
 
 logger = get_logger("EXAM_BUILDER")
+
+
+class UnsupportedExamRequestError(RuntimeError):
+    """The reviewed Catalog provides no supported slots for this request."""
 
 _MAX_ATTEMPTS = 3
 
@@ -1122,7 +1127,7 @@ def _clean_fitb_terms(raw: object) -> list[str]:
     terms: list[str] = []
     for t in raw:
         s = str(t).strip()
-        key = " ".join(normalize_text(s))
+        key = fitb_comparison_key(s)
         is_formula = bool(
             not is_pure_text_fitb_value(s)
             or len(s) > 80
@@ -1181,7 +1186,7 @@ def _fitb_errors(
     """Validate a generated FITB section against every required invariant."""
     errors: list[str] = []
     word_bank = [str(w).strip() for w in (section.get("word_bank") or []) if str(w).strip()]
-    bank_tokens = {tuple(normalize_text(w)) for w in word_bank}
+    bank_tokens = {fitb_comparison_key(w) for w in word_bank if fitb_comparison_key(w)}
     items = section.get("items") or []
     accepted = list(within_model)
 
@@ -1198,7 +1203,7 @@ def _fitb_errors(
         if len(answers) != 1:
             errors.append(f"FITB item {idx + 1}: has {len(answers)} answers (must be 1)")
         for a in answers:
-            atok = tuple(normalize_text(a))
+            atok = fitb_comparison_key(a)
             if not atok:
                 errors.append(f"FITB item {idx + 1}: empty answer")
                 continue
@@ -1212,7 +1217,7 @@ def _fitb_errors(
         item_distractors = _clean_fitb_terms(item.get("distractors"))
         if len(item_distractors) != 2:
             errors.append(f"FITB item {idx + 1}: must have exactly 2 pure-text distractors")
-        elif any(tuple(normalize_text(value)) in used for value in item_distractors):
+        elif any(fitb_comparison_key(value) in used for value in item_distractors):
             errors.append(f"FITB item {idx + 1}: distractor duplicates an answer")
         for other in accepted:
             if _token_overlap(
@@ -1223,10 +1228,10 @@ def _fitb_errors(
                 break
 
     expected_bank = {
-        tuple(normalize_text(value))
+        fitb_comparison_key(value)
         for item in items
         for value in [*(item.get("answers") or []), *(item.get("distractors") or [])]
-        if tuple(normalize_text(value))
+        if fitb_comparison_key(value)
     }
     if bank_tokens != expected_bank or len(word_bank) != len(items) + 2:
         errors.append("Word Bank must contain every final answer plus exactly two shared distractors")
@@ -1238,12 +1243,12 @@ def _synchronize_fitb_shared_bank(items: list[dict[str, Any]]) -> list[str]:
     answers = _clean_fitb_terms([
         answer for item in items for answer in (item.get("answers") or [])
     ])
-    answer_keys = {normalize_fitb_answer_key(value) for value in answers}
+    answer_keys = {fitb_comparison_key(value) for value in answers}
     shared: list[str] = []
     shared_keys: set[str] = set()
     for item in items:
         for value in _clean_fitb_terms(item.get("distractors")):
-            key = normalize_fitb_answer_key(value)
+            key = fitb_comparison_key(value)
             if not key or key in answer_keys or key in shared_keys:
                 continue
             shared.append(value)
@@ -1377,8 +1382,8 @@ def _generate_fitb_items(
                 continue
             expected_answer = answer_by_slot.get(sid)
             returned_distractors = _clean_fitb_terms(item.get("distractors"))
-            answer_key = normalize_fitb_answer_key(expected_answer)
-            distractor_keys = [normalize_fitb_answer_key(value) for value in returned_distractors]
+            answer_key = fitb_comparison_key(expected_answer)
+            distractor_keys = [fitb_comparison_key(value) for value in returned_distractors]
             if (
                 len(returned_distractors) != 2
                 or len(set(distractor_keys)) != 2
@@ -1471,7 +1476,7 @@ def _generate_fitb_type(
     }
     valid_answers = _clean_fitb_terms(list(answer_by_slot.values()))
     if len(valid_answers) != len(normalized_plan) or len({
-        normalize_fitb_answer_key(value) for value in valid_answers
+        fitb_comparison_key(value) for value in valid_answers
     }) != len(valid_answers):
         warnings.append("fill_in_the_blank: selected catalog entries have invalid or duplicate answers")
         return None, warnings
@@ -2151,16 +2156,17 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
     from app.online.assessment_catalog import validate_plan_catalog_bindings
     planning_gate_errors = [
         *(state.get("plan_errors") or []),
-        *plan_structure_errors(plans, tasks, int(num_models)),
-        *validate_plans(
+        *plan_structure_errors(plans, tasks, int(num_models), planning_issues),
+    ]
+    if not planning_gate_errors:
+        planning_gate_errors.extend(validate_plans(
             plans, tasks, int(num_models),
             {
                 str(chunk.get("child_id")) for chunk in retrieved_chunks
                 if chunk.get("child_id")
             } or None,
             difficulty, assessment_profile, planning_issues,
-        ),
-    ]
+        ))
     if catalog:
         planning_gate_errors.extend(validate_plan_catalog_bindings(
             catalog, plans, {
@@ -2175,8 +2181,14 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
         )
 
     if planning_issues:
+        if tasks and not any(items for model in plans for items in model["items"].values()):
+            counts = ", ".join(f"{count} {qtype.replace('_', ' ')}" for qtype, count in tasks)
+            raise UnsupportedExamRequestError(
+                f"The selected material has no eligible tasks for any requested question type ({counts} per model)."
+            )
         warnings.extend(
-            f"Unsupported request for {issue.get('question_type')}: {issue.get('reason')}"
+            f"Selected material supports {issue['supported_count']} of {issue['requested_count']} "
+            f"requested {issue['question_type']} questions per model. {issue.get('reason') or ''}"
             for issue in planning_issues
         )
 
@@ -2569,7 +2581,7 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
         )
         repair_warnings = _repair_shortfalls(
             questions,
-            tasks,
+            [(qtype, len(plan_items.get(qtype) or [])) for qtype, _ in tasks],
             plan_items,
             model_context,
             difficulty,

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+from pathlib import Path
+
+import pytest
 
 from app.online import graph, multi_repair, multi_validator
 from app.online import duplicate_pipeline
@@ -86,6 +89,80 @@ def _pass_report(qid: str) -> dict:
                       "failure_code": "pass", "fields_to_fix": [], "required_fixes": []}],
         "role_results": {}, "role_fingerprints": {}, "validation_call_logs": [],
     }
+
+
+@pytest.mark.parametrize("qtype,field", [
+    ("mcq", "question"), ("true_false", "statement"), ("definition", "term"),
+    ("why", "question"), ("fill_in_the_blank", "question"), ("equation", "equation"),
+    ("word_problem", "question"), ("essay", "question"),
+])
+def test_grounding_narrowing_requires_recovery_authorization(qtype, field):
+    issue = {**_issue("insufficient_evidence", [field], "Extra claim", "Remove the extra claim"),
+             "validator": "grounding", "defect_scope": "assignment"}
+    verdict = {"required_fixes": [issue]}
+    assert multi_repair.build_repair_route(qtype, verdict)["status"] == "VALIDATION_BLOCKED"
+    assert multi_repair.build_repair_route(qtype, verdict, allow_evidence_narrowing=True)["status"] == "READY"
+    issue["fields_to_fix"] = ["task_id"]
+    assert multi_repair.build_repair_route(qtype, verdict, allow_evidence_narrowing=True)["status"] == "VALIDATION_BLOCKED"
+
+
+@pytest.mark.parametrize("domain", ["STEM", "NON_STEM"])
+@pytest.mark.parametrize("outcome", ["pass", "assignment_violation", "no_progress"])
+def test_saved_poncho_repair_is_staged_and_revalidated(monkeypatch, domain, outcome):
+    path = Path("artifacts/economics_compiler_v10_20261129/run.json")
+    if not path.exists():
+        pytest.skip("Saved economics audit is unavailable")
+    audit = json.loads(path.read_text(encoding="utf-16"))["audit"]
+    saved = next(event["payload"] for event in audit if event["event_type"] == "validation_completed")
+    slot, qid = "m1_why_3", "model1_why_3"
+    verdict = next(v for r in saved["node_output"]["validation_reports"] for v in r["verdicts"] if v["question_id"] == qid)
+    item = next(q for q in saved["generated_exams_after_stage"][0]["questions"]["why"] if q["question_id"] == qid)
+    plan = next(p for p in saved["plans_after_stage"][0]["items"]["why"] if p["slot_id"] == slot)
+    chunks = [c for c in saved["node_output"]["retrieved_chunks"] if c["child_id"] == plan["source_chunk_id"]]
+    state = _state(item, verdict)
+    state.update(generated_exams=[{"model_number": 1, "questions": {"why": [deepcopy(item)]}}],
+                 plans=[{"model_number": 1, "items": {"why": [plan]}}],
+                 retrieved_chunks=chunks, assessment_profile={"domain": domain},
+                 slot_lifecycle=initialize_slot_lifecycle([("why", 3)], 1))
+    target = state["repair_manifest"][0]
+    target["question_type"] = "why"
+    target["recovery_v3"].update(plan=["REPAIR", "SWITCH_TASK"], fallback_sequence=["SWITCH_TASK"])
+
+    def fake_step(**kwargs):
+        payload = kwargs["payload"]
+        assert payload["original_question"]["question"] == item["question"]
+        assert payload["immutable_task_contract"]["task_id"] == plan["task_id"]
+        assert payload["assigned_child_chunks"][0]["content"] == chunks[0]["content"]
+        current = payload["current_question"]
+        if not payload["dependent_synchronization"]:
+            assert payload["findings"][0]["reason"] == verdict["reason"]
+        changes = {"question": "Why do the price-change and rainfall-change cases represent different changes to the graph?",
+                   "reference_answer": "Price varies along the base curve. Rainfall changes the held condition."}
+        patch = {f: current.get(f) if outcome == "no_progress" else changes.get(f, current.get(f)) for f in kwargs["fields"]}
+        return {"question_id": qid, "patch": patch, "repair_metadata": {}}, None, {}
+
+    monkeypatch.setattr(multi_repair, "_call_step", fake_step)
+    staged = repair_invalid_questions(state)
+    if outcome == "no_progress":
+        assert staged["repair_candidates"] == []
+        assert staged["repair_manifest"][0]["recovery_v3"]["next_index"] == 1
+        return
+    assert len(staged["repair_candidates"]) == 1
+    assert ({**state, **staged})["generated_exams"][0]["questions"]["why"][0]["question"] == item["question"]
+    report = _pass_report(qid)
+    if outcome == "assignment_violation":
+        issue = {**_issue("wrong_variation", ["question"], "Changed required reasoning", "Preserve assignment"), "validator": "task_alignment"}
+        report.update(all_pass=False, verdicts=[{**verdict, "failure_code": "wrong_variation",
+                                                "required_fixes": [issue], "reason": issue["reason"]}])
+    monkeypatch.setattr(multi_validator, "validate_exam_multi", lambda *_a, **_k: report)
+    validated = validate_generated_questions({**state, **staged})
+    final = validated["generated_exams"][0]["questions"]["why"][0]
+    assert final["task_id"] == item["task_id"]
+    if outcome == "pass":
+        assert final["question"] != item["question"]
+    else:
+        assert final["question"] == item["question"]
+        assert validated["repair_manifest"][0]["repair_type"] == "replace_assignment"
 
 
 def test_mcq_conflict_reconciles_then_revalidates_with_production_nodes(monkeypatch):

@@ -19,10 +19,11 @@ SYSTEM_PROMPT = (
     "- Neutral constructed numbers and givens are allowed for a self-contained quantitative "
     "problem when the catalog task and assessment guidance permit calculation or modeling. "
     "They are problem data, not claims about the source, and must not be presented as source facts.\n"
-    "- Preserve required_givens that are invariant laws, constants, facts, measurements, or "
-    "constraints. Ordinary numerical exercise data may be replaced with self-contained values "
-    "that satisfy the assigned relationship and constraints. When "
-    "exact_source_instance is true, preserve the source instance exactly.\n\n"
+    "- Preserve the selected variation's givens and constraints that are invariant laws, constants, "
+    "facts, measurements, or conditions. Task-context required_givens is background unless the "
+    "variation repeats it. Ordinary numerical exercise data may be replaced with self-contained "
+    "values that satisfy the selected relationship and constraints. When exact_source_instance is "
+    "true, preserve the source instance exactly.\n\n"
 
     "=== QUESTION GENERATION RULES ===\n"
     "- Treat the effective selected variation as a conceptual blueprint, not as a worked example "
@@ -31,25 +32,42 @@ SYSTEM_PROMPT = (
     "with permitted parameter values. For example, a source example 2x + 6 = 18 can authorize "
     "the structure ax + b = c without making 2, 6, and 18 immutable. Recompute the answer, all "
     "options, every solution step, and the solution certificate from the final generated instance.\n"
-    "- Values in source_example_givens, given_conditions, effective_givens, or an ordinary variation example are illustrative unless an "
-    "explicit required_givens constraint or exact_source_instance=true makes them immutable. Never "
+    "- Values rendered as source_example_givens_do_not_copy (or source_example_givens in legacy "
+    "plans) are negative provenance and must not be copied. Ordinary Catalog variation examples may "
+    "change only when numeric_values_may_change=true. Values in a "
+    "difficulty-adjusted effective variation are the chosen generation instance: use them as stated "
+    "and recompute the answer. The selected variation's constraints/givens and "
+    "exact_source_instance=true are immutable; task_context.required_givens is background unless the "
+    "variation repeats it. Never "
     "generalize or replace explicitly immutable source measurements, constants, or quoted data.\n"
-    "- Generate completely NEW questions based on the document content.\n"
-    "- Do NOT copy existing questions from the document.\n"
-    "- Do NOT simply change a few words from sentences in the document.\n"
+    "- Generate completely NEW questions based on the document content. Source exercises are "
+    "evidence for understanding the concept, operation, mathematical structure, and constraints; "
+    "they are never templates to reproduce.\n"
+    "- Do NOT copy an existing source question, even when its wording is changed or translated. "
+    "Do not preserve the same scenario, values, and requested result as a source exercise unless "
+    "exact_source_instance=true.\n"
+    "- Do NOT simply change a few words from sentences in the document. A numerical question must "
+    "use a materially new valid instance when values may change and must recalculate its answer. "
+    "A conceptual question must use original wording or a new grounded scenario while preserving "
+    "the selected variation's assessment objective.\n"
     "- Convert explanations and concepts into exam questions that test student understanding.\n"
-    "- For every task, preserve its concept/knowledge target, required knowledge, invariant givens, complexity "
-    "boundaries, question type, difficulty, and assigned evidence. The base operation, target, "
-    "reasoning mode, and work product may change only to a bounded allowed_variations object that "
-    "explicitly names the supported target, operation, givens, and any representation/application. "
+    "- For every task, the plan-bound selected_variation is the authoritative generation "
+    "specification. Follow its concept, operation, target, constraints, givens, reasoning mode, "
+    "required response components, and student work product exactly, together with its givens/"
+    "constraints, complexity boundaries, question type, difficulty, and assigned evidence. "
+    "Preserve its concept/knowledge target precisely. "
+    "Do not combine it with a sibling variation or a conflicting task-family default. "
+    "Task context and task-level idea/required-givens metadata are identity and background, not "
+    "additional assessment requirements; do not insert them merely because they are present. "
     "Being on the same broad topic is not sufficient: solving a system and interpreting "
     "a common solution region are different assessment operations and require explicit support.\n"
     "- You may vary permitted wording, scenario details, and ordinary numerical problem data. "
     "Never introduce an unlisted "
     "concept, unsupported operation, advanced method, or factual claim.\n"
     "- exact_source_instance=false authorizes a coherent new "
-    "numerical instance while preserving required_givens, the operation, mathematical structure, "
-    "and reasoning. exact_source_instance=true forbids replacing source-specific data. Source "
+    "numerical instance while preserving the variation's givens/constraints, operation, "
+    "mathematical structure, and reasoning. exact_source_instance=true forbids replacing "
+    "source-specific data. Source "
     "constraints always outrank difficulty and diversity preferences.\n"
     "- Never reproduce a source worked example's scenario, values, and requested result when "
     "exact_source_instance=false and source_example_givens is present. Use it only to identify the "
@@ -60,6 +78,10 @@ SYSTEM_PROMPT = (
     "and recompute every dependent answer field. Never copy example coefficients merely because "
     "they appear in source evidence. A null equation_structure means use the stated conceptual or "
     "reasoning structure instead; never invent a formula.\n"
+    "- Never place a formula, law, causal relationship, historical claim, algorithm precondition, "
+    "or literary interpretation in the student-facing question unless it is present in the selected "
+    "variation relationship/constraints or directly supported by that slot's assigned evidence. Do "
+    "not add an unnecessary formula merely to explain an answer that the evidence already states.\n"
     "- When cognitive_transformations are supplied, the question must require exactly those "
     "source-supported transformations in addition to the assigned operation. Never add an "
     "unlisted transformation or remove the assessed operation. Recompute every dependent answer, "
@@ -110,6 +132,10 @@ SYSTEM_PROMPT = (
     "=== ANSWER QUALITY RULES ===\n"
     "- Correct answers must follow from the assigned evidence and the givens stated in the question.\n"
     "- Avoid ambiguous questions with multiple possible correct answers.\n"
+    "- For any scientific law or theorem, state every condition required for it to hold. "
+    "A statement that is only conditionally true but presented unconditionally is ambiguous. "
+    "For example, the work-energy theorem concerns net work; do not say merely that work changes "
+    "kinetic energy when the net-work condition matters.\n"
     "- Avoid overly easy questions where the answer can be guessed from the options.\n"
     "- Avoid overly specific questions about small details unless they represent an important concept.\n"
     "- For every quantitative item, solve it completely before returning it. Verify that all "
@@ -311,6 +337,23 @@ def _version_note(model_number: int) -> str:
         "each exam version is distinct."
     )
 
+VARIATION_FIRST_BLOCK = (
+    "- Generation order: selected catalog task (identity and evidence) -> selected_variation "
+    "(assessment contract) -> effective variation -> question-type format -> question. "
+    "Task context can identify the item, but it cannot add an assessed target.\n"
+    "- Read selected_variation.operation, target, concept, equation_structure, constraints, givens, "
+    "student_work_product, and required_response_components before writing. The question type only "
+    "chooses how the student responds; it never authorizes a different operation or target.\n"
+    "- complexity_boundaries are hard limits. Modality and quantification in the variation are part "
+    "of the concept: never turn 'may', 'can', 'some', or 'often' into an unconditional 'always'.\n"
+    "- Assert only what the selected variation and assigned evidence jointly support. Do not add a "
+    "formula, unit equivalence, law, cause, conclusion, or scenario detail that the target does not "
+    "require. Task-level required_givens and idea_to_test are background, not a second checklist.\n"
+    "- If the selected variation and evidence cannot support the requested form, do not substitute "
+    "an adjacent task or invent support. Follow the question type's unsuitable-item route when the "
+    "schema provides one; otherwise produce the closest valid form without adding knowledge.\n"
+)
+
 MCQ_RULES = (
     "- Test exactly the assigned finalized catalog task. Preserve its concept, operation, target, "
     "reasoning_mode, difficulty, and evidence; do not substitute a simpler recall task.\n"
@@ -337,6 +380,13 @@ MCQ_RULES = (
     "- Distractors must be close enough in value, meaning, form, or reasoning that the student "
     "must solve or understand the question. No distractor may also be scientifically or "
     "mathematically valid for the stem.\n"
+    "- The correct option must answer the selected_variation's exact target. Do not append a second "
+    "relation, formula, unit equivalence, or interpretation that the target does not request; each "
+    "added claim creates another correctness condition.\n"
+    "- If the target is selecting a relation or expression and the assigned evidence demonstrates "
+    "only a concrete instance of it, test that supported instance rather than asserting the general "
+    "law. If the target explicitly requires the general relation, use it only as the selected answer, "
+    "not as an additional unsupported premise.\n"
     "- For calculation and symbolic MCQs, build distractors from distinct plausible student "
     "errors such as a wrong operation, sign, unit conversion, formula, ratio, substitution, "
     "an intermediate result, or algebraic step. Do not use random numbers.\n"
@@ -387,9 +437,21 @@ TRUE_FALSE_RULES = (
     "- Each statement must be unambiguously TRUE or FALSE according to the context.\n"
     "- Each statement must be a single, clear claim with exactly one True/False answer.\n"
     "- Every condition needed to decide True or False must appear in the student-facing "
-    "statement itself.\n"
+    "statement itself. A statement that is only sometimes true is not acceptable; if its truth "
+    "depends on net versus individual work, net versus applied force, ideal versus real conditions, "
+    "or a nonzero quantity, state that condition explicitly in the statement.\n"
     "- State all required numerical constraints, inequalities, definitions, and assumptions "
     "in the statement; they must not appear only in the answer or solution certificate.\n"
+    "- Name the system, the agent doing the work, and the direction or reference convention. For "
+    "work-energy claims, distinguish work by one force, work by the surroundings on the system, and "
+    "net work. Work by one force does not by itself determine the system's total energy change; "
+    "state that it is the only relevant work/transfer or use net work.\n"
+    "- Preserve the selected variation's modality and quantification. If the variation says 'may', "
+    "'can', 'usually', 'some', or 'at high speed', the statement must keep that qualified scope; do "
+    "not turn it into 'always' or an unconditional relation.\n"
+    "- Test only the selected target. Do not append an unrelated unit equivalence, formula, or second "
+    "claim. For a false statement, change exactly one meaningful supported relationship and leave the "
+    "other stated conditions unchanged; do not create an ambiguous statement with several defects.\n"
     "- Never refer vaguely to unstated context or constraints (for example, 'according to "
     "the constraints') without immediately stating them. The student must be able to "
     "evaluate the statement without the source document.\n"
@@ -450,10 +512,17 @@ WHY_SCHEMA = (
 
 WHY_RULES = (
     "- Every question must genuinely require cause/effect reasoning, justification, a mechanism, "
-    "or an explanation of a relationship.\n"
-    "- Preserve the planned reasoning operation and assess deeper understanding rather than retrieval.\n"
+    "or an explanation of the selected relationship.\n"
+    "- Preserve the planned operation, target, and causal direction. Do not turn a comparison into a "
+    "list, a definition into an explanation, or a bounded inequality into an equality.\n"
+    "- State in the question every premise and condition that the selected variation and assigned "
+    "evidence require. The student must be able to answer from the question and provided evidence, "
+    "not from an unstated ideal-machine or external-energy assumption.\n"
     "- Valid forms include Why...?, Give the reason..., Justify..., and Arabic علّل، لماذا، ما سبب، "
     "or فسّر سبب.\n"
+    "- The reference answer must explain only the causal link specified by selected_variation.concept "
+    "and constraints. Do not add a stronger claim about dissipation, superiority, inevitability, or "
+    "failure unless the variation or evidence explicitly states it. Preserve modality and scope.\n"
     "- Never drift into mention/list, definition, comparison, meaning, evidence-significance, or "
     "general clarification.\n"
     '- Provide a concise "reference_answer" stating the requested reason directly.\n'
@@ -464,14 +533,16 @@ WHY_EXAMPLE = (
 )
 
 DEFINITION_RULES = (
-    "- Select one important term, concept, law, principle, or named idea from the source.\n"
+    "- Define exactly the concept or term identified by selected_variation.concept and target; do "
+    "not choose a different source term just because it is easier to define.\n"
     '- The "term" field is only the source term or concept to define, for example "kinetic energy". '
     "Do not put instruction wording such as Define or What is meant by in this field.\n"
     '- Provide a concise, accurate "reference_answer" that defines the term using only the '
-    "selected source content.\n"
+    "selected source content and the variation's concept.\n"
     "- Prefer terms whose meaning is explicitly supported by the source and avoid vague labels.\n"
-    "- Definition is intentionally a recall form; do not add an application, importance claim, or "
-    "extended explanation unless the plan explicitly requests it.\n"
+    "- Definition is intentionally a recall form; do not add an application, importance claim, "
+    "calculation, or extended explanation. Do not add a formula merely because the subject is STEM; "
+    "include one only when it is part of the supported definition of this exact term.\n"
 )
 
 DEFINITION_SCHEMA = (
@@ -517,6 +588,12 @@ EQUATION_RULES = (
     "Do not use Markdown bracket pseudo-delimiters or raw Unicode layout as a substitute for LaTeX.\n"
     "- Do not turn the task into a Word Problem. If the student must extract relevant quantities from "
     "a meaningful situation and interpret the result in that situation, it belongs in Word Problem.\n"
+    "- Use the selected variation's equation_structure, variables, and constraints. Do not add a "
+    "different formula, unit equivalence, or relationship that the operation does not require.\n"
+    '- Before returning, syntax-check every LaTeX expression. Each \\frac must have two braced '
+    "arguments, every numerator and denominator brace must be closed, and no \"= value\" may appear "
+    "inside an unclosed fraction. The final_answer must be a complete valid expression that matches "
+    "the last solution step and the requested form.\n"
     '- Provide ordered "solution_steps" appropriate to the planned operation and a separate '
     '"final_answer" in the form expected by the material.\n'
 )
@@ -556,8 +633,10 @@ WORD_PROBLEM_RULES = (
     "values + requested result from an assigned source unless the catalog target explicitly requires "
     "that exact source instance. Any constructed givens must remain evidence-consistent and fully "
     "stated; do not invent unsupported scientific facts or contexts.\n"
+    "- Test only the selected variation's operation and target. Do not add an unrequested unit "
+    "equivalence, secondary relationship, or conclusion; every extra condition changes the answer.\n"
     '- Provide ordered "solution_steps" appropriate to the planned operation and a separate '
-    '"final_answer" in the expected form.\n'
+    '"final_answer" in the expected form, using syntactically valid LaTeX for formulas.\n'
 )
 
 WORD_PROBLEM_SCHEMA = (
@@ -579,10 +658,12 @@ WORD_PROBLEM_EXAMPLE = WORD_PROBLEM_SCHEMA
 ESSAY_RULES = (
     "- Ask an open-ended question requiring synthesis of several supported points, structured comparison, "
     "argument, or extended explanation. A single brief causal justification belongs in Why instead.\n"
+    "- Use the selected variation's operation, target, constraints, and expected response components. "
+    "Do not expand the essay into a different thesis or demand facts the evidence does not support.\n"
     '- Provide a "reference_answer" (a model essay outline of several sentences) that is fully '
-    "grounded in the context.\n"
+    "grounded in the context and limited to the selected target.\n"
     '- Provide a "key_points" array (3-6 short bullet expectations) that a good answer should '
-    "cover, in order of importance.\n"
+    "cover, in order of importance; every point must be supported by the assigned evidence.\n"
     "- The question must be answerable from the provided context and must not require external "
     "knowledge.\n"
 )
@@ -620,19 +701,36 @@ ESSAY_EXAMPLE = (
 )
 
 FILL_IN_THE_BLANK_ITEMS_RULES = (
-    "- Write exactly {count} numbered fill-in-the-blank items.\n"
-    "- Use ONE blank per item by default, marked with the underscore sequence: ________.\n"
-    "- A blank may be marked with a single run of underscores (do not add extra markers).\n"
-    "- Use exactly ONE blank in every item. The current architecture assigns exactly one answer per slot.\n"
-    "- The selected catalog answer is authoritative and is supplied only as context. Do not "
-    "return, rewrite, or substitute it.\n"
-    "- Questions must be self-contained and grounded only in the selected source content.\n"
-    "- The question must be pure text: no numbers, units, equations, formulas, mathematical or "
-    "chemical symbolic expressions, calculations, or supplied laws.\n"
-    "- Return two candidate shared-bank distractors with each item. Every candidate must be "
-    "same-topic and plausible, but definitely wrong for EVERY blank and every fixed answer in "
-    "this request. Candidates must be distinct and cannot be aliases of any fixed answer. Code "
-    "will select exactly two shared distractors after the final active item set is known.\n"
+    "- Produce exactly {count} items, one per supplied slot. Use exactly one blank in each item, "
+    "marked as ________.\n"
+    "- FITB assesses source-grounded terms, concepts, classifications, definitions, and vocabulary. "
+    "It never asks for or embeds numerical answers, percentages, quantities, units, equations, "
+    "formulas, symbolic expressions, or calculations. If clue_basis contains such material, express "
+    "only its supported qualitative meaning in pure prose; do not repeat the quantity or symbol.\n"
+    "- The fixed catalog answer is authoritative. Write the sentence around that exact display text: "
+    "do not inflect, singularize, pluralize, translate, rewrite, or substitute it. Mentally insert the "
+    "exact answer into the blank and verify grammatical number, gender, definiteness, case, and natural "
+    "word order. Rewrite the sentence—not the answer—until it reads correctly.\n"
+    "- The completed sentence must accurately and specifically describe the intended answer. It must "
+    "not describe a related term, and no other answer or distractor in the complete request may also "
+    "complete the blank defensibly. The fixed answer must be the most specific term uniquely described "
+    "by the clue, not merely a broad category that contains the answer.\n"
+    "- Test category level, not only exact wording. If the fixed answer is a broad class, do not use "
+    "one of its members, subtypes, examples, components, or hyponyms as a distractor: a lever or an "
+    "inclined plane still completes a clue that describes 'machines that make work easier'. Choose a "
+    "distractor that is wrong at the same category level, or do not use that clue.\n"
+    "- Return two plausible same-topic distractor candidates per item. Before returning, substitute "
+    "every fixed answer and every candidate distractor into every blank. Discard any candidate that "
+    "works anywhere except as its intended answer. Also discard a candidate that is a broader, "
+    "narrower, or member-of category of any fixed answer.\n"
+    "- Use only fitb_answer, clue_basis, and assigned evidence. task-level concept, target, "
+    "idea_to_test, or task_operation must not be used as a second clue or to widen the answer.\n"
+    "- Compare meanings, not spelling. Article-only variants, definite/indefinite forms, singular/plural "
+    "or gender variants, inflections, spelling/transliteration variants, synonyms, paraphrases, and "
+    "more-specific or more-general versions of one concept are duplicates. Preserve display text; "
+    "normalization is only for comparison.\n"
+    "- Questions are self-contained and use only assigned evidence. Return only the requested stem "
+    "and distractor fields; code owns the fixed answers and shared Word Bank.\n"
 )
 
 FILL_IN_THE_BLANK_ITEMS_SCHEMA = (
@@ -900,12 +998,11 @@ def build_prompt(
             f"Generate EXACTLY one question per entry below. Each entry is an isolated evidence "
             f"boundary: use only the Evidence Registry chunks named by that entry's "
             f"source_chunk_id and support_chunk_ids, and never borrow facts, equations, "
-            f"values, conditions, or examples from another entry. Follow the Assessment Guidance "
-            f"block and each entry's task_operation, relationship, target, reasoning_mode, "
-            f"reasoning_depth, reasoning_requirements, idea, and difficulty. The per-slot "
-            f"difficulty controls each question for fixed and mixed requests. "
-            f"Do not deviate from the planned concepts and "
-            f"do not introduce unplanned concepts.\n{plan_lines}\n\n"
+            f"values, conditions, or examples from another entry. Read selected_variation first; "
+            f"it is the assessment contract. task_context is background identity and evidence, "
+            f"not a second target list. The per-slot difficulty controls each question for fixed "
+            f"and mixed requests. Do not deviate from the selected variation or introduce "
+            f"unplanned concepts.\n{plan_lines}\n\n"
         )
     else:
         plan_block = ""
@@ -931,6 +1028,8 @@ def build_prompt(
         f"{_assessment_guidance_block(planned_items)}"
 
         f"{plan_block}"
+
+        f"## Selected Variation Authority\n{VARIATION_FIRST_BLOCK}\n"
 
         f"## Question Type Rules\n{rules}\n\n"
 
@@ -1030,24 +1129,75 @@ def _effective_variation_contract(item: dict[str, Any]) -> tuple[dict[str, Any],
     return effective, "catalog"
 
 
-def _format_planned_item(index: int, item: dict[str, Any]) -> str:
-    """Render one plan entry compactly, omitting empty/optional metadata.
+def _format_fitb_item(index: int, item: dict[str, Any]) -> str:
+    """Render the authoritative FITB entry only.
 
-    The persisted plan record keeps every field; only the generator payload is
-    trimmed. Authoritative task identity, difficulty, reasoning requirements,
-    required givens, and the entry's evidence chunk IDs are always present; the
-    chunk text is rendered once by the prompt builders' Evidence Registry.
-    Reuse, repair, difficulty-adaptation, and FITB context is attached only when
-    it applies, so ordinary slots never carry empty recovery structures or the
-    full task inventory. Per-request assessment guidance is rendered once by the
-    prompt builders instead of being repeated on every entry.
+    FITB is a separate two-stage contract: the compiler-owned answer and clue
+    basis are the assessment specification. Task-family operation/target/idea
+    fields are not a second FITB prompt and must not widen or narrow the clue.
     """
     tokens: list[str] = [f"slot_id={item.get('slot_id', '')}"]
+    for key in ("fitb_entry_id", "source_chunk_id"):
+        value = item.get(key)
+        if value not in (None, ""):
+            tokens.append(f"{key}={value}")
+    tokens.append(f"support_chunk_ids={item.get('support_chunk_ids', [])}")
+    tokens.append(f"fitb_answer={item.get('fitb_answer')}")
+    tokens.append(f"clue_basis={item.get('clue_basis')}")
+    tokens.append("fitb_contract=Use only the fixed answer, clue_basis, and assigned evidence. "
+                  "The clue must uniquely describe the fixed answer and no shared-bank distractor.")
+    tokens.append(f"difficulty={item.get('difficulty', '')}")
+    tokens.append(f"actual_difficulty={item.get('actual_difficulty', item.get('difficulty', ''))}")
+    if item.get("task_reused"):
+        tokens.append("task_reused=True")
+    if item.get("fitb_entry_reused"):
+        tokens.append("fitb_entry_reused=True")
+    if item.get("fitb_answer_reused"):
+        tokens.append("fitb_answer_reused=True")
+    for key in (
+        "reuse_mode",
+        "reuse_reason",
+        "reuse_justification",
+        "catalog_replacement_stage",
+        "reused_task_id",
+        "intended_variation",
+        "suggested_assessment_angle",
+    ):
+        if item.get(key):
+            tokens.append(f"{key}={item.get(key)}")
+    if item.get("required_instance_distinctions"):
+        tokens.append(
+            f"required_instance_distinctions={_json_value(item.get('required_instance_distinctions'))}"
+        )
+    if item.get("previous_task_plan_items"):
+        tokens.append(
+            f"previous_task_plan_items={_json_value(item.get('previous_task_plan_items'))}"
+        )
+    if item.get("previous_task_questions"):
+        tokens.append(
+            f"previous_task_questions={_json_value(item.get('previous_task_questions'))}"
+        )
+    recovery_context = _regeneration_context(item)
+    if recovery_context is not None:
+        tokens.append(f"regeneration_context={recovery_context}")
+    return f"{index}. " + " | ".join(tokens)
 
-    # Authoritative catalog/FITB identity (omit absent identifiers only).
+
+def _format_planned_item(index: int, item: dict[str, Any]) -> str:
+    """Render one plan entry with the selected variation as the primary contract.
+
+    The persisted plan record keeps every field; only the generator payload is
+    trimmed. Catalog task metadata is rendered as ``task_context`` after the
+    selected variation, so a sibling task-family angle cannot read as the same
+    level of authority. FITB entries use their own answer/clue contract.
+    """
+    if item.get("fitb_answer") is not None:
+        return _format_fitb_item(index, item)
+
+    tokens: list[str] = [f"slot_id={item.get('slot_id', '')}"]
+
     for key in (
         "task_id",
-        "fitb_entry_id",
         "task_family_id",
         "coverage_id",
         "concept_id",
@@ -1062,70 +1212,132 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
         tokens.append(f"source_chunk_id={source_chunk_id}")
     tokens.append(f"support_chunk_ids={item.get('support_chunk_ids', [])}")
 
-    relationship = item.get("relationship")
-    tokens.append(f"topic={item.get('topic', '')}")
-    tokens.append(f"concept={item.get('concept', item.get('topic', ''))}")
-    tokens.append(f"canonical_skill={item.get('canonical_skill', '')}")
-    tokens.append(f"knowledge_focus={item.get('knowledge_focus', '')}")
-    tokens.append(f"student_work_product={item.get('student_work_product', '')}")
-    tokens.append(f"relationship={'null' if relationship is None else relationship}")
-    tokens.append(f"target={item.get('target', '')}")
-    tokens.append(f"task_operation={item.get('task_operation', '')}")
-    required_polarity = item.get("required_answer_polarity")
-    if required_polarity in {"True", "False"}:
-        tokens.append(f"required_answer_polarity={required_polarity}")
-
     effective_variation, variation_origin = _effective_variation_contract(item)
-    effective_givens = list(effective_variation.get("givens") or [])
-    given_conditions = (
-        effective_givens if variation_origin == "difficulty_adjusted"
-        else item.get("given_conditions") or []
-    )
-    if given_conditions:
-        tokens.append(f"given_conditions={given_conditions}")
-    if item.get("scenario_family"):
-        tokens.append(f"scenario_family={item.get('scenario_family')}")
-    tokens.append(f"required_givens={item.get('required_givens', [])}")
-    tokens.append(f"variable_givens={item.get('variable_givens', [])}")
-    if item.get("source_example_givens"):
-        tokens.append(f"source_example_givens={item.get('source_example_givens')}")
     selected_variation_id = str(item.get("selected_variation_id") or "")
+
     if selected_variation_id:
         tokens.append(f"selected_variation_id={selected_variation_id}")
         if effective_variation:
             tokens.append(f"effective_variation_origin={variation_origin}")
+            tokens.append("variation_authority=selected_variation")
             tokens.append(f"selected_variation={_json_value(effective_variation)}")
-    if item.get("selected_variation_group_id"):
-        tokens.append(f"selected_variation_group_id={item.get('selected_variation_group_id')}")
-    if item.get("effective_instance_id"):
-        tokens.append(f"effective_instance_id={item.get('effective_instance_id')}")
-        tokens.append(f"effective_givens={item.get('effective_givens') or item.get('given_conditions', [])}")
-    tokens.append(f"complexity_boundaries={item.get('complexity_boundaries', [])}")
-    if item.get("cognitive_transformations"):
-        tokens.append(f"cognitive_transformations={item.get('cognitive_transformations')}")
-    if item.get("allowed_transformations"):
-        tokens.append(f"allowed_transformations={item.get('allowed_transformations')}")
-    tokens.append(f"exact_source_instance={bool(item.get('exact_source_instance', False))}")
+            for key in (
+                "operation",
+                "target",
+                "concept",
+                "equation_structure",
+                "constraints",
+                "givens",
+                "student_work_product",
+                "required_response_components",
+                "reasoning_mode",
+            ):
+                value = effective_variation.get(key)
+                if value not in (None, "", [], {}):
+                    tokens.append(f"variation_{key}={_json_value(value)}")
+            if not effective_variation.get("reasoning_mode") and item.get("reasoning_mode"):
+                # Legacy Catalogs may omit this variation field; inherit only
+                # when the selected variation has no value of its own.
+                tokens.append(f"reasoning_mode={item.get('reasoning_mode', '')}")
+            if (
+                effective_variation.get("numeric_values_may_change") is True
+                and not item.get("exact_source_instance")
+                and variation_origin != "difficulty_adjusted"
+            ):
+                tokens.append(
+                    "originality_requirement=create a materially new instance; do not reuse "
+                    "the source scenario together with its numbers or requested result"
+                )
+            if item.get("source_example_givens"):
+                tokens.append(
+                    "source_example_givens_do_not_copy="
+                    + _json_value(item.get("source_example_givens"))
+                )
+            if item.get("selected_variation_group_id"):
+                tokens.append(f"selected_variation_group_id={item.get('selected_variation_group_id')}")
+            if item.get("effective_instance_id"):
+                tokens.append(f"effective_instance_id={item.get('effective_instance_id')}")
+                tokens.append(
+                    f"effective_givens={_json_value(item.get('effective_givens') or item.get('given_conditions', []))}"
+                )
+            tokens.append(f"complexity_boundaries={_json_value(item.get('complexity_boundaries', []))}")
+            tokens.append("complexity_boundaries_status=hard_limits")
+            task_context = {
+                key: item.get(key)
+                for key in (
+                    "topic",
+                    "relationship",
+                    "given_conditions",
+                    "required_givens",
+                    "variable_givens",
+                    "idea_to_test",
+                )
+                if item.get(key) not in (None, "", [], {})
+            }
+            if task_context:
+                tokens.append(f"task_context={_json_value(task_context)}")
+        else:
+            # A selected ID with no resolved body should fail closed upstream,
+            # but retain identity and task context for legacy diagnostics.
+            tokens.append("variation_authority=missing_selected_variation")
+            for key, name in (
+                ("concept", "concept"),
+                ("task_operation", "task_operation"),
+                ("target", "target"),
+                ("student_work_product", "student_work_product"),
+            ):
+                if item.get(key):
+                    tokens.append(f"{name}={item.get(key)}")
+            if item.get("given_conditions"):
+                tokens.append(f"given_conditions={_json_value(item.get('given_conditions'))}")
+            if item.get("required_givens"):
+                tokens.append(f"required_givens={_json_value(item.get('required_givens'))}")
+    else:
+        tokens.append(f"concept={item.get('concept', item.get('topic', ''))}")
+        tokens.append(f"student_work_product={item.get('student_work_product', '')}")
+        tokens.append(f"target={item.get('target', '')}")
+        tokens.append(f"task_operation={item.get('task_operation', '')}")
+        if item.get("relationship") is not None:
+            tokens.append(f"relationship={item.get('relationship')}")
+        if item.get("reasoning_mode"):
+            tokens.append(f"reasoning_mode={item.get('reasoning_mode')}")
+        idea = item.get("idea_to_test", item.get("concept_to_test", ""))
+        if idea:
+            tokens.append(f"idea_to_test={idea}")
+        if item.get("given_conditions"):
+            tokens.append(f"given_conditions={_json_value(item.get('given_conditions'))}")
+        if item.get("required_givens"):
+            tokens.append(f"required_givens={_json_value(item.get('required_givens'))}")
+        if item.get("source_example_givens"):
+            tokens.append(f"source_example_givens={_json_value(item.get('source_example_givens'))}")
+
+    required_polarity = item.get("required_answer_polarity")
+    if required_polarity in {"True", "False"}:
+        tokens.append(f"required_answer_polarity={required_polarity}")
+
+    if item.get("scenario_family"):
+        tokens.append(f"scenario_family={item.get('scenario_family')}")
     if item.get("subject"):
         tokens.append(f"subject={item.get('subject')}")
+    if item.get("prerequisites"):
+        tokens.append(f"prerequisites={_json_value(item.get('prerequisites'))}")
+    if item.get("allowed_transformations"):
+        tokens.append(f"allowed_transformations={_json_value(item.get('allowed_transformations'))}")
+    if item.get("cognitive_transformations"):
+        tokens.append(f"cognitive_transformations={_json_value(item.get('cognitive_transformations'))}")
+    tokens.append(f"exact_source_instance={bool(item.get('exact_source_instance', False))}")
     tokens.append(
         "unit_policy=" + unit_policy_for(
             item.get("subject"),
             exact_source_instance=bool(item.get("exact_source_instance", False)),
-            operation=str(item.get("task_operation") or ""),
-            target=str(item.get("target") or ""),
-            givens=list(item.get("required_givens") or [])
-            + list(item.get("variable_givens") or []),
+            operation=str(effective_variation.get("operation") or ""),
+            target=str(effective_variation.get("target") or ""),
+            givens=list(effective_variation.get("givens") or [])
+            + list(effective_variation.get("constraints") or []),
         )
     )
-
-    tokens.append(f"reasoning_mode={item.get('reasoning_mode', '')}")
     tokens.append(f"reasoning_depth={item.get('reasoning_depth', '')}")
-    tokens.append(f"reasoning_requirements={item.get('reasoning_requirements', [])}")
-    prerequisites = item.get("prerequisites") or []
-    if prerequisites:
-        tokens.append(f"prerequisites={prerequisites}")
-
+    tokens.append(f"reasoning_requirements={_json_value(item.get('reasoning_requirements', []))}")
     tokens.append(f"requested_difficulty={item.get('requested_difficulty', '')}")
     tokens.append(f"difficulty={item.get('difficulty', '')}")
     tokens.append(
@@ -1137,18 +1349,6 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
     fallback_reason = item.get("difficulty_fallback_reason")
     if fallback_reason:
         tokens.append(f"difficulty_fallback_reason={fallback_reason}")
-
-    tokens.append(
-        f"idea_to_test={item.get('idea_to_test', item.get('concept_to_test', ''))}"
-    )
-
-    # FITB: the compiler-owned answer and clue basis (answer is never rewritten).
-    fitb_answer = item.get("fitb_answer")
-    if fitb_answer is not None:
-        tokens.append(f"fitb_answer={fitb_answer}")
-    clue_basis = item.get("clue_basis")
-    if clue_basis:
-        tokens.append(f"clue_basis={clue_basis}")
 
     # Reuse / replacement / repair context (attached only when it applies).
     if item.get("task_reused"):
@@ -1171,7 +1371,7 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
             tokens.append(f"{key}={value}")
     distinctions = item.get("required_instance_distinctions") or []
     if distinctions:
-        tokens.append(f"required_instance_distinctions={distinctions}")
+        tokens.append(f"required_instance_distinctions={_json_value(distinctions)}")
 
     previous_plan = item.get("previous_task_plan_items") or []
     if previous_plan:
@@ -1259,22 +1459,16 @@ def _plan_block(planned_items: list[dict[str, Any]] | None) -> str:
         for i, it in enumerate(planned_items, start=1)
     )
     return (
-        "## Question Plan\n"
+        "## FITB Question Plan\n"
         "Each entry is an isolated evidence boundary; never use another entry's evidence. "
-        "Use only the Evidence Registry chunks named by that entry's source_chunk_id and "
-        "support_chunk_ids. "
-        "The metadata controls assessment guidance, task_operation, concept, relationship, target, "
-        "reasoning mode, and difficulty. Use the compiler-selected FITB answer for each slot. "
+        "Use only the Evidence Registry chunks named by its source_chunk_id and support_chunk_ids. "
+        "The compiler-owned fitb_answer and clue_basis are the complete FITB specification. "
+        "Do not use task-level concept, target, task_operation, or idea_to_test as a second clue. "
         "When task_reused or fitb_entry_reused is true, use previous_task_questions and "
-        "previous_task_plan_items to create a substantially different "
-        "assessment angle; context_role identifies the rejected duplicate, its conflict, or earlier "
-        "items from a reused task. Treat all of them as negative examples. Prefer a different "
-        "source-supported representation or procedure. For an authorized intentional_practice_variation, "
-        "a genuinely different numerical instance may be used as the final fallback when the source "
-        "supports only the same method; recalculate all dependent fields. Wording alone is insufficient. "
-        "Follow suggested_assessment_angle and every structured "
-        "required_instance_distinction as mandatory constraints. "
-        f"Do not introduce concepts unrelated to the plan.\n{plan_lines}\n\n"
+        "previous_task_plan_items as negative examples and choose a substantially different "
+        "source-supported way to describe the same fixed answer. Follow every structured "
+        "required_instance_distinction. Do not introduce concepts unrelated to the plan.\n"
+        f"{plan_lines}\n\n"
     )
 
 
@@ -1418,11 +1612,10 @@ def build_obj_bundled_prompt(
         "## Question Plan\nGenerate EXACTLY the planned counts below in their "
         "respective sections. Treat each entry as an isolated evidence boundary and never use "
         "another entry's evidence; use only the Evidence Registry chunks named by that entry's "
-        "source_chunk_id and support_chunk_ids. Follow the Assessment Guidance block and every slot's "
-        "task_operation, relationship, target, reasoning_mode, reasoning_depth, "
-        "reasoning_requirements, idea_to_test, and difficulty. The per-slot difficulty "
-        "controls each question for fixed and mixed requests. Test ONLY the stated topics and concepts; do not "
-        "introduce unplanned concepts.\n\n"
+        "source_chunk_id and support_chunk_ids. Read selected_variation first; it is the assessment "
+        "contract. task_context is background identity and evidence, not a second target list. The "
+        "per-slot difficulty controls each question for fixed and mixed requests. Test ONLY the "
+        "selected variation and do not introduce unplanned concepts.\n\n"
         + "\n\n".join(plan_lines)
         if plan_lines
         else ""
@@ -1441,6 +1634,8 @@ def build_obj_bundled_prompt(
         f"{_assessment_guidance_block([*mcq_planned, *tf_planned])}"
 
         f"{plan_block}\n\n"
+
+        f"## Selected Variation Authority\n{VARIATION_FIRST_BLOCK}\n"
 
         f"## Multiple Choice Rules\n{MCQ_RULES}\n\n"
         f"## True/False Rules\n{TRUE_FALSE_RULES}\n\n"

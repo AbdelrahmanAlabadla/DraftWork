@@ -31,6 +31,7 @@ from app.logging_conf import get_logger
 from app.online.eval_stats import record_first_validation, record_repair_outcome
 from app.online.diagnostics import record_optional_failure
 from app.online.assessment_catalog import (
+    fitb_comparison_key,
     _apply_effective_variation,
     eligible_task_variation_candidates,
     is_pure_text_fitb_value,
@@ -388,7 +389,7 @@ def _rebuild_fitb_word_bank(
     for item in section.get("items") or []:
         for value in item.get("answers") or []:
             term = str(value).strip()
-            key = normalize_fitb_answer_key(term)
+            key = fitb_comparison_key(term)
             if term and key not in answer_keys:
                 answer_keys.add(key)
                 answers.append(term)
@@ -405,7 +406,7 @@ def _rebuild_fitb_word_bank(
     ]
     for value in values:
         term = str(value).strip()
-        key = normalize_fitb_answer_key(term)
+        key = fitb_comparison_key(term)
         if (
             not term or key in seen or not _fitb_term_answer(term)
             or not is_pure_text_fitb_value(term)
@@ -436,9 +437,9 @@ def _fitb_word_bank_valid(section: Dict[str, Any]) -> bool:
         for value in item.get("distractors") or [] if str(value).strip()
     ]
     distinct_distractors = list(dict.fromkeys(
-        normalize_fitb_answer_key(value) for value in distractors
+        fitb_comparison_key(value) for value in distractors
     ))
-    normalized_bank = [normalize_fitb_answer_key(value) for value in bank]
+    normalized_bank = [fitb_comparison_key(value) for value in bank]
     return (
         bool(answers)
         and all(len(item.get("answers") or []) == 1 for item in section.get("items") or [])
@@ -648,9 +649,17 @@ _WHY_PROMPT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PREFIXED_ARABIC_WHY_RE = re.compile(
+    r"(?:^|[\s:،؛؟])(?:[\u0648\u0641])?"
+    r"(?:\u0641\u0633[\u0651]?\u0631|\u0639\u0644[\u0651]?\u0644)\b"
+)
+
 
 def _is_why_prompt(value: object) -> bool:
-    return bool(_WHY_PROMPT_RE.search(str(value or "").strip()))
+    text = str(value or "").strip()
+    # Arabic conjunctions attach directly to imperatives.  Explicit code
+    # points avoid encoding ambiguity and accept forms such as ففسّر and وعلّل.
+    return bool(_WHY_PROMPT_RE.search(text) or _PREFIXED_ARABIC_WHY_RE.search(text))
 
 
 def _local_verdict(qtype: str, item: Dict[str, Any], section: Any) -> Optional[Dict[str, Any]]:
@@ -775,7 +784,7 @@ def _local_verdict(qtype: str, item: Dict[str, Any], section: Any) -> Optional[D
             len(distractors) != 2
             or any(not _fitb_term_answer(value) for value in distractors)
             or len({
-                " ".join(str(value).casefold().split())
+                fitb_comparison_key(value)
                 for value in [*answers, *distractors]
             }) != 3
         ):

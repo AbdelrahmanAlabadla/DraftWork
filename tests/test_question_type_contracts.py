@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from app.online.prompts import build_prompt
-from app.online.validator import _local_verdict
+from app.online.validator import _fitb_word_bank_valid, _local_verdict
 
 
 def _why(question: str, answer: str = "A concise grounded reason.") -> dict:
@@ -18,6 +18,25 @@ def test_why_rejects_retrieval_and_accepts_causal_reasoning():
     for prompt in ("List three types of force.", "Define friction.", "State the unit of force."):
         verdict = _local_verdict("why", _why(prompt), [])
         assert verdict["failure_code"] == "question_type_operation_mismatch"
+
+
+def test_arabic_why_accepts_attached_conjunction_prefixes():
+    assert _local_verdict("why", _why("ففسّر سبب تغيّر القدرة."), []) is None
+    assert _local_verdict("why", _why("وعلّل النتيجة."), []) is None
+
+
+def test_fitb_bank_rejects_article_only_duplicate_and_preserves_display_text():
+    section = {
+        "items": [{
+            "question": "تُعد الرافعة من أنواع ________.",
+            "answers": ["الآلة البسيطة"],
+            "distractors": ["آلة بسيطة", "الطاقة"],
+        }],
+        "word_bank": ["الآلة البسيطة", "آلة بسيطة", "الطاقة"],
+    }
+    original = list(section["word_bank"])
+    assert _fitb_word_bank_valid(section) is False
+    assert section["word_bank"] == original
 
 
 def test_definition_contract_uses_a_bare_term():

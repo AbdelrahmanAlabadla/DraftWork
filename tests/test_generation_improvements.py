@@ -147,11 +147,14 @@ def test_planned_item_renders_only_selected_variation_contract():
     assert "allowed_variations=" not in rendered
     assert "permitted_variations=" not in rendered
     for required in (
-        "task_id=task-1", "task_operation=evaluate_constraints",
-        "target=feasibility", "difficulty=medium", "required_givens=",
-        "reasoning_mode=constraint_testing",
+        "task_id=task-1",
+        "difficulty=medium", "task_context=",
     ):
         assert required in rendered
+    selected = rendered.split("selected_variation=", 1)[1].split(" | ", 1)[0]
+    assert '"operation": "evaluate_constraints"' in selected
+    assert '"target": "feasibility"' in selected
+    assert '"reasoning_mode": "constraint_testing"' in selected
     assert "required_answer_polarity=True" in rendered
 
 

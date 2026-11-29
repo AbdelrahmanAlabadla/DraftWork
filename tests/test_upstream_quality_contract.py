@@ -110,12 +110,74 @@ def test_rendered_generator_contract_contains_only_effective_variation_values():
     assert "effective_variation_origin=difficulty_adjusted" in rendered
 
 
+def test_generator_omits_conflicting_task_semantics_in_favor_of_variation():
+    variation = _variation(
+        concept="Explain the role of each lever component.",
+        operation="explain_component_roles",
+        target="component roles",
+        student_work_product="written explanation",
+        reasoning_mode="causal_explanation",
+    )
+    item = _plan()
+    item["selected_variation_id"] = variation["variation_id"]
+    item["permitted_variations"] = [variation]
+    item.update({
+        "concept": "Identify lever components.",
+        "task_operation": "identify_components",
+        "target": "component names",
+        "student_work_product": "selection",
+        "reasoning_mode": "recall",
+    })
+    rendered = prompts._format_planned_item(1, item)
+    assert "task_operation=identify_components" not in rendered
+    assert "target=component names" not in rendered
+    assert "student_work_product=selection" not in rendered
+    assert "reasoning_mode=recall" not in rendered
+    selected = rendered.split("selected_variation=", 1)[1].split(" | ", 1)[0]
+    assert '"operation": "explain_component_roles"' in selected
+    assert '"student_work_product": "written explanation"' in selected
+
+
 def test_generator_prompt_requires_conceptual_novel_instances_and_exact_values():
     assert "conceptual blueprint" in prompts.SYSTEM_PROMPT
     assert "2x + 6 = 18" in prompts.SYSTEM_PROMPT
     assert "ax + b = c" in prompts.SYSTEM_PROMPT
     assert "exact_source_instance=true" in prompts.SYSTEM_PROMPT
     assert "Recompute the answer, all options" in prompts.SYSTEM_PROMPT
+    assert "difficulty-adjusted effective variation" in prompts.SYSTEM_PROMPT
+    assert "unnecessary formula" in prompts.SYSTEM_PROMPT
+
+
+def test_generator_emits_slot_specific_originality_requirement():
+    rendered = prompts._format_planned_item(1, _plan())
+    assert "originality_requirement=create a materially new instance" in rendered
+    assert "source scenario together with its numbers" in rendered
+
+
+def test_fitb_prompt_uses_qualitative_clues_and_exact_answer_grammar():
+    rules = prompts.FILL_IN_THE_BLANK_ITEMS_RULES
+    assert "percentages" in rules
+    assert "qualitative meaning" in rules
+    assert "exact display text" in rules
+    assert "number, gender, definiteness" in rules
+
+
+def test_fitb_generator_contract_excludes_redundant_task_semantics():
+    item = {
+        "slot_id": "m1_fill_in_the_blank_1", "fitb_entry_id": "fitb-machines",
+        "source_chunk_id": "c1", "support_chunk_ids": [],
+        "fitb_answer": "الآلات",
+        "clue_basis": "الاسم العام للأجهزة التي تسهل المهام بتغيير القوة",
+        "concept": "conflicting broad task concept", "target": "wrong target",
+        "task_operation": "wrong_operation", "idea_to_test": "wrong clue",
+        "difficulty": "easy", "actual_difficulty": "easy",
+    }
+    rendered = prompts._format_planned_item(1, item)
+    assert "fitb_answer=الآلات" in rendered
+    assert "clue_basis=الاسم العام" in rendered
+    assert "wrong target" not in rendered
+    assert "wrong_operation" not in rendered
+    assert "wrong clue" not in rendered
 
 
 def test_variation_blueprint_is_preserved_and_reaches_generator_contract():

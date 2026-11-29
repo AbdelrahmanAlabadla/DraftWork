@@ -7,7 +7,7 @@ import pytest
 from app.online import assessment_catalog, validator
 
 
-def _task(task_id: str, target: str) -> dict:
+def _task(task_id: str, target: str, *, extra_variation: bool = False) -> dict:
     task = {
         "knowledge_anchor": f"linear equation {task_id}",
         "concept": "linear equation", "relationship": "ax + b = c",
@@ -26,13 +26,25 @@ def _task(task_id: str, target: str) -> dict:
             "required_response_components": ["selection"],
         }],
     }
+    if extra_variation:
+        task["allowed_variations"].append({
+            "target": f"{target} alternate",
+            "operation": "solve_equation_alternate",
+            "givens": ["linear equation"],
+            "question_types": ["mcq"],
+            "evidence_chunk_ids": ["c1"],
+            "reasoning_mode": "symbolic_manipulation",
+            "student_work_product": "alternate solve for x",
+            "required_response_components": ["selection"],
+        })
     task.update(assessment_catalog.canonical_task_ids(task) or {})
     task["task_id"] = task_id
     return task
 
 
 def _state() -> tuple[dict, dict, dict]:
-    tasks = [_task("task_A", "primary target"), _task("task_B", "backup one target"),
+    tasks = [_task("task_A", "primary target"),
+             _task("task_B", "backup one target", extra_variation=True),
              _task("task_C", "backup two target")]
     catalog = {"tasks": tasks, "selected_chunk_ids": ["c1"]}
     task_a = tasks[0]

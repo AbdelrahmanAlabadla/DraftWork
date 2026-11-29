@@ -9,7 +9,7 @@ tmp/
 .pytest_cache/
 *.log
 .idea/
-artifacts/
+/artifacts/
 
 # Generated forensic/replay material and local database backups.  These can
 # contain production-derived content, checkpoints, exports, or credentials and

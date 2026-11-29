@@ -245,9 +245,11 @@ def test_plan_adjustment_input_is_focused_and_excludes_pipeline_metadata(monkeyp
     task = captured["task"]
     assert set(task) == {
         "immutable_identifiers", "task_contract", "current_givens_and_constraints",
+        "selected_variation", "permitted_variation_ids",
         "reasoning_profile", "actual_difficulty", "requested_difficulty",
         "allowed_transformations", "native_difficulty_prior",
     }
+    assert "source_example_givens" in task["current_givens_and_constraints"]
     rendered = json.dumps(captured)
     assert "task_inventory" not in rendered
     assert "previous_task_questions" not in rendered
@@ -996,6 +998,7 @@ def test_generated_adjustment_uses_same_focused_task_contract(monkeypatch):
     )
     assert set(captured["task"]) == {
         "immutable_identifiers", "task_contract", "current_givens_and_constraints",
+        "selected_variation", "permitted_variation_ids",
         "reasoning_profile", "actual_difficulty", "requested_difficulty",
         "allowed_transformations", "native_difficulty_prior",
     }
