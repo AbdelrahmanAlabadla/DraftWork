@@ -112,7 +112,7 @@ def test_generator_plan_text_preserves_catalog_and_replacement_identity():
         "concept_id=concept-task-1",
         "catalog_replacement_stage=strict_unused_task",
         "fitb_answer_reused=True",
-        "required_instance_distinctions=['new target']",
+        'required_instance_distinctions=["new target"]',
     ):
         assert expected in rendered
 
@@ -146,7 +146,7 @@ def test_fixed_difficulty_generator_honors_fallback_slots_actual_difficulty():
     assert "difficulty=medium" in user
     assert "actual_difficulty=medium" in user
     assert "reasoning_depth=medium" in user
-    assert "reasoning_requirements=['connect cause and effect']" in user
+    assert 'reasoning_requirements=["connect cause and effect"]' in user
     assert "including fixed-difficulty exams" in user
     assert "do not silently relabel" in user
     assert prompts._DIFFICULTY_EASY not in user

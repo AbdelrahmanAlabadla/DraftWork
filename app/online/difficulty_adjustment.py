@@ -157,7 +157,10 @@ authorized reasoning requirements.
 Two modes, combinable:
 - numerical: change coefficient size, arithmetic burden, fractions/decimals, or computational
   presentation. reasoning_requirements may stay unchanged. Only when the selected variation permits
-  numeric variation and the task is not exact_source_instance.
+  numeric variation and the task is not exact_source_instance. source_example_givens are negative
+  provenance examples, not values to preserve: choose a materially different coherent instance and
+  never reproduce the source scenario plus its numbers. Once an effective instance is selected, the
+  Generator must use that adjusted instance and recompute its answer.
 - cognitive: add, remove, or reorganize NONESSENTIAL intermediate reasoning steps. Every added or
   removed transformation MUST appear in allowed_transformations with its evidence. Never invent an
   operation, concept, formula, or method. The assessed operation and target stay unchanged.
@@ -399,23 +402,42 @@ def _focused_task_input(
     task: dict[str, Any], qtype: str, actual: str, requested: str,
 ) -> dict[str, Any]:
     """Render the one compact task contract shared by both adjustment paths."""
+    selected_id = str(task.get("selected_variation_id") or "")
+    selected = next((
+        value for value in (task.get("permitted_variations") or [])
+        if isinstance(value, dict)
+        and str(value.get("variation_id") or "") == selected_id
+    ), {})
     return {
         "immutable_identifiers": {
             "slot_id": task.get("slot_id"),
             "base_catalog_task_id": task.get("base_catalog_task_id") or task.get("task_id"),
             "task_family_id": task.get("task_family_id"),
+            "selected_variation_id": selected_id or None,
         },
         "task_contract": {
             "question_type": qtype,
-            "concept": task.get("concept"),
-            "task_operation": task.get("task_operation"),
-            "target": task.get("target"),
-            "student_work_product": task.get("student_work_product"),
+            # The selected variation is the authoritative angle when one exists.
+            "concept": selected.get("concept") or task.get("concept"),
+            "task_operation": selected.get("operation") or task.get("task_operation"),
+            "target": selected.get("target") or task.get("target"),
+            "student_work_product": (
+                selected.get("student_work_product") or task.get("student_work_product")
+            ),
         },
+        "selected_variation": selected,
+        "permitted_variation_ids": [
+            str(value.get("variation_id") or "")
+            for value in (task.get("permitted_variations") or [])
+            if isinstance(value, dict) and value.get("variation_id")
+        ],
         "current_givens_and_constraints": {
             "given_conditions": list(task.get("given_conditions") or []),
             "required_givens": list(task.get("required_givens") or []),
             "variable_givens": list(task.get("variable_givens") or []),
+            "source_example_givens": list(task.get("source_example_givens") or []),
+            "selected_variation_constraints": list(selected.get("constraints") or []),
+            "selected_variation_givens": list(selected.get("givens") or []),
             "allowed_variations": list(task.get("allowed_variations") or []),
             "complexity_boundaries": list(task.get("complexity_boundaries") or []),
             "exact_source_instance": bool(task.get("exact_source_instance", False)),

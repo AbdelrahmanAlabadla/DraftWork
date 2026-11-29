@@ -1415,3 +1415,252 @@ def test_structured_true_false_response_form_rejects_written_justification():
     assert [value["variation_id"] for value in catalog.eligible_task_variation_candidates(
         task, "true_false", variations=[incompatible, compatible],
     )] == ["v-judge"]
+
+def test_explicit_why_variation_wins_over_identification_primary():
+    task = {
+        "task_id": "task_lever",
+        "task_family_id": "family_lever",
+        "coverage_id": "coverage_lever",
+        "knowledge_anchor": "human lever components",
+        "concept": "A human lever has a bone, muscle force, joint pivot, and resistance.",
+        "relationship": "Bone is the rigid bar; muscle contraction is the effort; joint is the pivot; body weight is the resistance.",
+        "task_operation": "identify_components_of_human_lever_system",
+        "student_work_product": "identify the four parts and their roles",
+        "target": "parts of the human lever system",
+        "reasoning_mode": "conceptual_recall",
+        "allowed_question_types": ["mcq", "why"],
+        "evidence_chunk_ids": ["chunk-lever"],
+        "required_givens": [],
+        "allowed_variations": [
+            {
+                "target": "choose the components that make up the human lever",
+                "operation": "recognize_human_lever_components",
+                "question_types": ["mcq"],
+                "student_work_product": "select the components",
+                "required_response_components": ["selection"],
+            },
+            {
+                "target": "explain the role of each human lever component",
+                "operation": "explain_roles_of_lever_components",
+                "question_types": ["why"],
+                "student_work_product": "explain each part's role",
+                "required_response_components": ["short_text", "written_justification"],
+            },
+        ],
+        "variable_givens": [],
+        "complexity_boundaries": [],
+        "exact_source_instance": False,
+        "scenario_family": "human lever",
+        "text_answerable": True,
+        "native_difficulty": "easy",
+        "prerequisites": [],
+        "allowed_transformations": [],
+    }
+    task.update(catalog.canonical_task_ids(task) or {})
+    why_variations = catalog.permitted_task_variations(task, "why")
+    assert len(why_variations) == 1
+    assert why_variations[0]["operation"] == "explain_roles_of_lever_components"
+    assert all(
+        variation["operation"] != "identify_components_of_human_lever_system"
+        for variation in why_variations
+    )
+    item = catalog.materialize_plan_item(task, "m1_why_3", "easy")
+    assert item["selected_variation_id"] == why_variations[0]["variation_id"]
+    assert item["task_operation"] == "explain_roles_of_lever_components"
+    assert item["required_response_components"] == ["short_text", "written_justification"]
+
+
+def test_ranking_rejects_variation_without_question_type_metadata():
+    task = {"task_id": "task_empty", "task_operation": "explain_x"}
+    variation = {"variation_id": "variation_empty", "question_types": []}
+    assert catalog.rank_task_variation_candidates(
+        [(task, "easy", variation)],
+        question_type="why", requested_difficulty="mix", task_usage={},
+    ) == []
+
+def test_fitb_comparison_normalizes_arabic_articles_and_english_articles():
+    from app.online.assessment_catalog import fitb_comparison_key
+    assert fitb_comparison_key("الآلة البسيطة") == fitb_comparison_key("آلة بسيطة")
+    assert fitb_comparison_key("Force") == fitb_comparison_key("A force")
+    assert fitb_comparison_key("القوة") == fitb_comparison_key("قوة")
+    assert fitb_comparison_key("الآلة البسيطة") != fitb_comparison_key("الطاقة الحركية")
+
+
+def test_compiler_schema_carries_source_example_givens_end_to_end():
+    payload = {
+        "anchor": "power comparison",
+        "concept": "Equal work completed in less time has greater power.",
+        "relation": "P = W/t",
+        "operation": "compare_power_for_equal_work",
+        "work_product": "select the greater power",
+        "target": "greater power",
+        "mode": "comparison_prediction",
+        "question_types": ["mcq"],
+        "evidence_ids": ["c1"],
+        "required_givens": ["the work is equal"],
+        "example_givens": ["first forklift: 5 s", "second forklift: 10 s"],
+        "variations": [],
+        "scenario_family": None,
+        "answerable": True,
+        "difficulty": "easy",
+    }
+    parsed = catalog.CompactCatalogTask.model_validate(payload).model_dump()
+    assert parsed["source_example_givens"] == [
+        "first forklift: 5 s", "second forklift: 10 s",
+    ]
+    assert parsed["required_givens"] == ["the work is equal"]
+
+
+def test_allocation_prefers_distinct_semantics_across_different_task_ids():
+    def task(task_id: str, operation: str, target: str) -> dict:
+        value = {
+            "task_id": task_id,
+            "knowledge_anchor": "energy",
+            "concept": "Energy calculation" if operation == "calculate_energy" else "Power comparison",
+            "relationship": "E = Pt" if operation == "calculate_energy" else "P = W/t",
+            "task_operation": operation,
+            "student_work_product": "numeric result",
+            "target": target,
+            "reasoning_mode": "calculation",
+            "allowed_question_types": ["word_problem"],
+            "evidence_chunk_ids": ["c1"],
+            "required_givens": [], "variable_givens": [],
+            "complexity_boundaries": [], "exact_source_instance": False,
+            "text_answerable": True, "native_difficulty": "medium",
+            "allowed_variations": [], "prerequisites": [], "allowed_transformations": [],
+        }
+        value.update(catalog.canonical_task_ids(value) or {})
+        value["task_id"] = task_id
+        return value
+
+    first = task("task-a", "calculate_energy", "energy")
+    duplicate = task("task-b", "calculate_energy", "energy")
+    distinct = task("task-c", "compare_power", "greater power")
+    plans, _issues = catalog.allocate_catalog_plan(
+        {"tasks": [first, duplicate, distinct], "fitb_bank": []},
+        [("word_problem", 2)], 1, "medium",
+    )
+    items = plans[0]["items"]["word_problem"]
+    assert len(items) == 2
+    assert {item["task_operation"] for item in items} == {
+        "calculate_energy", "compare_power",
+    }
+
+
+def test_allocation_skips_stale_quantitative_fitb_clue():
+    invalid = {
+        "fitb_entry_id": "fitb-bad", "answer": "الآلة المثالية",
+        "normalized_answer": "آلة مثالية", "evidence_chunk_id": "c1",
+        "clue_basis": "كفاءتها 100%", "alias_of_fitb_entry_id": None,
+    }
+    valid = {
+        "fitb_entry_id": "fitb-good", "answer": "الرافعة",
+        "normalized_answer": "رافعة", "evidence_chunk_id": "c1",
+        "clue_basis": "آلة بسيطة تدور حول نقطة ارتكاز",
+        "alias_of_fitb_entry_id": None,
+    }
+    plans, _issues = catalog.allocate_catalog_plan(
+        {"tasks": [], "fitb_bank": [invalid, valid]},
+        [("fill_in_the_blank", 1)], 1, "easy",
+    )
+    assert plans[0]["items"]["fill_in_the_blank"][0]["fitb_entry_id"] == "fitb-good"
+
+
+def test_formula_variation_retains_multi_chunk_relationship_evidence():
+    task = {
+        "knowledge_anchor": "constant-force work from a parallel component",
+        "concept": "Work uses the force component parallel to displacement.",
+        "relationship": "W = F_parallel d",
+        "equation_structure": "W = F_parallel d",
+        "variable_parameters": ["F_parallel", "d"],
+        "validity_constraints": ["force is constant"],
+        "task_operation": "calculate_work",
+        "student_work_product": "calculation",
+        "target": "work by the specified force",
+        "reasoning_mode": "calculation",
+        "allowed_question_types": ["mcq"],
+        "evidence_chunk_ids": ["premise-work", "premise-component"],
+        "required_givens": [], "source_example_givens": [],
+        "variable_givens": [], "complexity_boundaries": [],
+        "exact_source_instance": False, "scenario_family": None,
+        "text_answerable": True, "native_difficulty": "medium",
+        "prerequisites": [], "allowed_transformations": [{
+            "transformation": "substitute_parallel_component",
+            "evidence_chunk_ids": ["premise-work", "premise-component"],
+            "support": "Work uses the parallel component and the component is defined from the angle.",
+        }],
+        "allowed_variations": [{
+            "target": "work by an angled force", "operation": "select_work_relation",
+            "concept": "Combine the supported work and component premises.",
+            "equation_structure": "W = F_parallel*d; F_parallel = F*cos(theta)",
+            "variables": ["F", "d", "theta"],
+            "constraints": ["theta is between force and displacement"],
+            "givens": ["W = F_parallel*d", "F_parallel = F*cos(theta)"],
+            "question_types": ["mcq"],
+            # Deliberately incomplete compiler narrowing: finalization restores
+            # the other premise chunk for formula-bearing variations.
+            "evidence_chunk_ids": ["premise-component"],
+            "reasoning_mode": "representation_interpretation",
+            "student_work_product": "select the supported relationship",
+            "required_response_components": ["selection"],
+        }],
+    }
+    finalized = catalog._finalize_catalog(
+        {"assessment_profile": _profile("premise-work"), "tasks": [task], "fitb_bank": []},
+        key="k", processed_document_key="p",
+        selected_chunk_ids=["premise-work", "premise-component"], usage=None,
+    )
+    variations = catalog.eligible_task_variations(finalized["tasks"][0], "mcq")
+    assert set(variations[0]["evidence_chunk_ids"]) == {
+        "premise-work", "premise-component",
+    }
+
+
+def test_catalog_prompt_separates_explicit_derivable_and_example_specific_claims():
+    prompt = catalog._catalog_prompt(
+        "source", "English", ["c1", "c2"], domain_type="mixed", subject="History",
+    )
+    assert "Explicit relationship" in prompt
+    assert "Derivable relationship" in prompt
+    assert "Example-specific relationship" in prompt
+    assert "essential" in prompt and "premise" in prompt
+    assert "historical cause" in prompt
+    assert "algorithm guarantee" in prompt
+    assert "narrow" in prompt and "omit the variation" in prompt
+
+
+def test_finalization_rejects_one_clue_mapped_to_multiple_fitb_answers():
+    raw = {
+        "assessment_profile": _profile("c1"), "tasks": [],
+        "fitb_bank": [
+            {"answer": "الآلات", "evidence_chunk_id": "c1",
+             "clue_basis": "الاسم العام للأجهزة التي تسهل إنجاز المهام"},
+            {"answer": "الروافع", "evidence_chunk_id": "c1",
+             "clue_basis": "اسم عام لأجهزة التي تسهل إنجاز المهام"},
+        ],
+    }
+    finalized = catalog._finalize_catalog(
+        raw, key="k", processed_document_key="p", selected_chunk_ids=["c1"], usage=None,
+    )
+    assert finalized["fitb_bank"] == []
+    assert sum(
+        row.get("code") == "ambiguous_fitb_clue"
+        for row in finalized["catalog_rejections"]
+    ) == 2
+
+
+def test_fitb_clue_normalization_preserves_display_and_folds_articles():
+    first = "الاسم العام للأجهزة"
+    second = "اسم عام لأجهزة"
+    assert catalog.normalize_fitb_clue_key(first) == catalog.normalize_fitb_clue_key(second)
+    assert first == "الاسم العام للأجهزة"
+
+
+def test_catalog_fitb_prompt_requires_category_member_disambiguation():
+    prompt = catalog._catalog_prompt(
+        "source", "Arabic", ["c1"], domain_type="stem", subject="Physics",
+    )
+    assert "general category" in prompt
+    assert "member or subtype" in prompt
+    assert "الروافع" in prompt
+    assert "الأسطح المائلة" in prompt

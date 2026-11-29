@@ -1235,21 +1235,23 @@ def _self_invalid_variation_task() -> dict:
     return value
 
 
-def test_materialization_refuses_explicit_incomplete_variation_before_repair():
+def test_materialization_prefers_explicit_variation_and_fails_closed():
     task = _self_invalid_variation_task()
     default = assessment_catalog.materialize_plan_item(
         task, "m1_mcq_1", "medium"
     )
-    primary = next(
+    explicit = next(
         value for value in default["permitted_variations"]
-        if value["target"] == task["target"]
+        if value["operation"] == "calculate_distance"
     )
-    current = assessment_catalog.materialize_plan_item(
-        task, "m1_mcq_1", "medium",
-        selected_variation_id=primary["variation_id"],
-    )
-    assert current["selected_variation_id"] != primary["variation_id"]
-    assert current["given_conditions"] == ["points (3, 2) and (-3, 5)"]
+    assert default["selected_variation_id"] == explicit["variation_id"]
+    assert default["task_operation"] == "calculate_distance"
+    assert default["given_conditions"] == ["points (3, 2) and (-3, 5)"]
+    with pytest.raises(ValueError, match="No eligible mcq variation"):
+        assessment_catalog.materialize_plan_item(
+            task, "m1_mcq_1", "medium",
+            selected_variation_id="variation_does_not_exist",
+        )
 
 
 def test_merge_preserves_bound_catalog_variation_fields():

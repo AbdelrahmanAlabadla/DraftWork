@@ -60,10 +60,10 @@ def _finalize(tasks: list[dict]) -> dict:
 
 def test_final_task_schema_has_blueprint_semantic_fields():
     fields = set(catalog.CatalogTaskDraft.model_fields)
-    assert len(fields) == 22
+    assert len(fields) == 23
     assert {"equation_structure", "variable_parameters", "validity_constraints"} <= fields
     assert {"text_answerable", "native_difficulty", "allowed_variations",
-            "allowed_transformations"} <= fields
+            "allowed_transformations", "source_example_givens"} <= fields
     assert not {"topic", "reasoning_depth", "reasoning_requirements"} & fields
 
 

@@ -267,7 +267,7 @@ def test_task_with_a_supported_alternative_keeps_that_alternative():
         ],
     )
     eligible = eligible_task_variations(task, "mcq")
-    assert len(eligible) == 3
+    assert len(eligible) == 2
     assert {value["target"] for value in eligible} >= {
         "read the intercept from the supplied graph",
         "explain what the slope represents",

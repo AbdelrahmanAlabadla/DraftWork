@@ -203,9 +203,11 @@ def test_mcq_prompt_preserves_catalog_assessment_identity():
         "mcq", 1, "fallback", difficulty="medium", model_number=1,
         planned_items=[task], language="en",
     )
-    assert "concept=energy conservation" in user
-    assert "task_operation=infer_relationship" in user
-    assert "target=conservation across an energy transfer" in user
+    assert '"concept": "energy conservation"' in user
+    assert '"operation": "infer_relationship"' in user
+    assert '"target": "conservation across an energy transfer"' in user
+    # This legacy free-form mode is not in the Catalog enum, so the normalized
+    # variation omits it and the renderer uses the compatibility fallback.
     assert "reasoning_mode=conceptual_inference" in user
     assert "Energy changes form but is conserved." in user
 
