@@ -11,6 +11,10 @@ Mathematical-output contract:
   "\\frac{1}{2}", "\\infty", and "\\leq" in the JSON source.
 - Preserve the field's mathematical delimiters. Never ask the student to inspect
   a graph or exhibit that is not included in the generated question.
+- Use the same JSON escaping for delimiters and commands: "\\[\\frac{1}{2}\\]"
+  decodes to one backslash before each delimiter and before the command.
+- For a Markdown pipe table, put the header, a separator row such as
+  "| --- | --- |", and each data row on separate lines.
 """.strip()
 
 
@@ -28,6 +32,19 @@ def repair_raw_json_latex_escapes(raw: str) -> str:
     return _INVALID_JSON_LATEX.sub(r"\\\\\1", str(raw))
 
 
+_OVERESCAPED_DELIMITERS = (
+    (re.compile(r"(?<!\\)\\\\\[((?:(?!\\[\[\]]).)*?)(?<!\\)\\\\\]", re.DOTALL), r"\[", r"\]"),
+    (re.compile(r"(?<!\\)\\\\\(((?:(?!\\[()]).)*?)(?<!\\)\\\\\)", re.DOTALL), r"\(", r"\)"),
+)
+
+
+def normalize_math_delimiters(text: str) -> str:
+    """Normalize paired, double-escaped delimiters without changing their TeX."""
+    for pattern, opening, closing in _OVERESCAPED_DELIMITERS:
+        text = pattern.sub(lambda match: opening + match[1] + closing, text)
+    return text
+
+
 def sanitize_math_string(value: str) -> str:
     """Recover unmistakable parsed escape damage; reject other C0 controls."""
     text = str(value)
@@ -40,7 +57,7 @@ def sanitize_math_string(value: str) -> str:
     if unsafe:
         points = ", ".join(f"U+{ord(c):04X}" for c in sorted(set(unsafe)))
         raise MalformedMathStringError(f"unsafe control character(s): {points}")
-    return text
+    return normalize_math_delimiters(text)
 
 
 def sanitize_math_strings(value: Any) -> Any:

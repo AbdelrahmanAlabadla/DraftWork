@@ -11,6 +11,7 @@ from app.llm.math_strings import (
     sanitize_math_strings,
 )
 from app.online.assessment_catalog import requires_unsupported_supplied_graph
+from app.exports.content_parser import parse_rich_text
 
 
 def test_raw_json_latex_recovery_preserves_math_commands():
@@ -24,6 +25,41 @@ def test_parsed_json_escape_damage_is_repaired_without_regeneration():
     assert sanitize_math_strings(parsed) == {
         "fraction": r"\frac{1}{2}", "label": r"\text{x}", "product": r"a\times b",
     }
+
+
+def test_overescaped_equation_delimiters_preserve_commands_and_display_blocks():
+    first = r"\text{نسبة ناقل حركة الدواسة}=\frac{r_{\text{pedal}}}{r_{\text{front}}}"
+    second = r"\text{نسبة الإطار الخلفي}=\frac{r_{\text{rear}}}{r_{\text{tire}}}"
+    damaged = "\n".join([r"اكتب العلاقة \\(x\\).", rf"\\[{first}\\]", rf"\\[{second}\\]"])
+    expected = "\n".join([r"اكتب العلاقة \(x\).", rf"\[{first}\]", rf"\[{second}\]"])
+    assert sanitize_math_strings(damaged) == expected
+    assert sanitize_math_strings(expected) == expected
+    blocks, diagnostics = parse_rich_text(damaged, language="ar")
+    assert not diagnostics
+    assert [block["latex"] for block in blocks if block["type"] == "math"] == [first, second]
+
+
+def test_overescaped_delimiter_repair_retains_tex_rows_and_unmatched_text():
+    table = r"\[\begin{aligned}x&=1\\y&=2\end{aligned}\]"
+    incomplete = r"prefix \\[x"
+    assert sanitize_math_strings(table) == table
+    assert sanitize_math_strings(incomplete) == incomplete
+
+
+def test_generated_numeric_table_without_markdown_separator_keeps_both_rows():
+    question = (
+        "يبين الجدول القدرة المقابلة لكل كتلة.\n\n"
+        "| الكتلة (kg) | 0 | 5 | 10 | 15 | 20 | 25 | 30 |\n"
+        "| القدرة (W) | 0 | 14 | 22 | 25 | 24 | 18 | 0 |"
+    )
+    blocks, diagnostics = parse_rich_text(question, language="ar")
+    assert not diagnostics
+    assert [block["type"] for block in blocks] == ["paragraph", "table"]
+    table = blocks[1]
+    assert [cell[0]["text"] for cell in table["headers"][1:]] == ["0", "5", "10", "15", "20", "25", "30"]
+    assert [cell[0]["text"] for cell in table["rows"][0][1:]] == ["0", "14", "22", "25", "24", "18", "0"]
+    malformed = "| Mass | 0 | 5 |\n| Power | 0 | 1 | 2 |"
+    assert all(block["type"] != "table" for block in parse_rich_text(malformed)[0])
 
 
 @pytest.mark.parametrize("control", ["\x00", "\x10", "\x1c"])

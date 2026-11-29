@@ -4,7 +4,7 @@
  * browser preview consumes this model instead of reinterpreting raw strings in
  * the DOM builder.
  */
-import { latexToPlainText } from "./math-renderer.js";
+import { latexToPlainText, normalizeMathDelimiters } from "./math-renderer.js";
 
 export const IR_VERSION = "1.0";
 
@@ -114,15 +114,25 @@ function tableBlock(headers, rows, align = [], compact = false) {
   };
 }
 
+function isLabelledNumericRow(line, cells) {
+  return line.trim().startsWith("|") && line.trim().endsWith("|")
+    && cells.length >= 3 && /\p{L}/u.test(cells[0])
+    && cells.slice(1).every((cell) => /^[+-]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)$/.test(cell));
+}
+
 function parseMarkdownTable(lines, start) {
   if (start + 1 >= lines.length || !lines[start].includes("|")) return null;
   const separator = lines[start + 1].trim();
   if (!separator.includes("|")) return null;
   const sepCells = splitMarkdownRow(separator);
+  const header = splitMarkdownRow(lines[start]);
   if (!sepCells.length || !sepCells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s/g, "")))) {
+    if (header.length === sepCells.length && isLabelledNumericRow(lines[start], header)
+        && isLabelledNumericRow(separator, sepCells)) {
+      return [tableBlock(header.map(cellRuns), [sepCells.map(cellRuns)]), start + 2];
+    }
     return null;
   }
-  const header = splitMarkdownRow(lines[start]);
   const align = sepCells.map((cell) => cell.trim().endsWith(":") ? "end" : "start");
   const rows = [];
   let index = start + 2;
@@ -188,7 +198,7 @@ export function parseCoordinateTable(value) {
 }
 
 export function parseContent(value) {
-  const text = normalizeNumerals(value);
+  const text = normalizeMathDelimiters(normalizeNumerals(value));
   const blocks = [];
   if (/^(?:النقاط|نقاط|Points?)\s*:/i.test(text.trim())) {
     const coordinate = parseCoordinateTable(text);
