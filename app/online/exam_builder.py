@@ -119,6 +119,10 @@ from app.online.prompts import (
 
 logger = get_logger("EXAM_BUILDER")
 
+
+class UnsupportedExamRequestError(RuntimeError):
+    """The reviewed Catalog provides no supported slots for this request."""
+
 _MAX_ATTEMPTS = 3
 
 # Upper bound on a single generation request's max_output_tokens. Keeps combined
@@ -2152,16 +2156,17 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
     from app.online.assessment_catalog import validate_plan_catalog_bindings
     planning_gate_errors = [
         *(state.get("plan_errors") or []),
-        *plan_structure_errors(plans, tasks, int(num_models)),
-        *validate_plans(
+        *plan_structure_errors(plans, tasks, int(num_models), planning_issues),
+    ]
+    if not planning_gate_errors:
+        planning_gate_errors.extend(validate_plans(
             plans, tasks, int(num_models),
             {
                 str(chunk.get("child_id")) for chunk in retrieved_chunks
                 if chunk.get("child_id")
             } or None,
             difficulty, assessment_profile, planning_issues,
-        ),
-    ]
+        ))
     if catalog:
         planning_gate_errors.extend(validate_plan_catalog_bindings(
             catalog, plans, {
@@ -2176,8 +2181,14 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
         )
 
     if planning_issues:
+        if tasks and not any(items for model in plans for items in model["items"].values()):
+            counts = ", ".join(f"{count} {qtype.replace('_', ' ')}" for qtype, count in tasks)
+            raise UnsupportedExamRequestError(
+                f"The selected material has no eligible tasks for any requested question type ({counts} per model)."
+            )
         warnings.extend(
-            f"Unsupported request for {issue.get('question_type')}: {issue.get('reason')}"
+            f"Selected material supports {issue['supported_count']} of {issue['requested_count']} "
+            f"requested {issue['question_type']} questions per model. {issue.get('reason') or ''}"
             for issue in planning_issues
         )
 
@@ -2570,7 +2581,7 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
         )
         repair_warnings = _repair_shortfalls(
             questions,
-            tasks,
+            [(qtype, len(plan_items.get(qtype) or [])) for qtype, _ in tasks],
             plan_items,
             model_context,
             difficulty,

@@ -4413,7 +4413,6 @@ def allocate_catalog_plan(
     source_tasks = list(catalog.get("tasks") or [])
     plans: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
-    shortages: dict[str, int] = {}
     task_usage_count: dict[str, int] = {}
     fitb_usage_count: dict[str, int] = {}
     for model_number in range(1, num_models + 1):
@@ -4461,8 +4460,8 @@ def allocate_catalog_plan(
         ] = {}
         # One shared order only: type eligibility (already filtered), global
         # Task ID usage, difficulty distance, then deterministic IDs.
-        allocated_semantics: set[tuple[str, ...]] = set()
         live_task_usage = dict(task_usage_count)
+        allocated_semantics: set[tuple[str, ...]] = set()
         for slot in ordered_slots:
             qtype = slot[0]
             ranked = rank_task_variation_candidates(
@@ -4479,8 +4478,8 @@ def allocate_catalog_plan(
             # Preserve completion when the Catalog is genuinely exhausted;
             # downstream reuse metadata and diversity handling remain intact.
             _position, chosen, level, variation = (distinct or ranked)[0]
-            allocated_semantics.add(variation_assessment_signature(chosen, variation))
             assignment[slot] = (chosen, level, variation)
+            allocated_semantics.add(variation_assessment_signature(chosen, variation))
             task_id = str(chosen.get("task_id") or "")
             live_task_usage[task_id] = live_task_usage.get(task_id, 0) + 1
 
@@ -4490,12 +4489,11 @@ def allocate_catalog_plan(
                     entries = [
                         entry for entry in catalog.get("fitb_bank") or []
                         if entry.get("fitb_entry_id")
+                        and not entry.get("alias_of_fitb_entry_id")
                         and is_pure_text_fitb_value(entry.get("answer"))
                         and is_pure_text_fitb_value(entry.get("clue_basis"))
-                        and not entry.get("alias_of_fitb_entry_id")
                     ]
                     if not entries:
-                        shortages[qtype] = shortages.get(qtype, 0) + 1
                         continue
                     chosen_entry = min(
                         entries,
@@ -4561,7 +4559,6 @@ def allocate_catalog_plan(
                     continue
                 selected = assignment.get((qtype, index))
                 if selected is None:
-                    shortages[qtype] = shortages.get(qtype, 0) + 1
                     continue
                 chosen, level, variation = selected
                 task_id = str(chosen.get("task_id") or "")
@@ -4661,12 +4658,12 @@ def allocate_catalog_plan(
                 items[qtype].append(item)
         plans.append({"model_number": model_number, "items": items})
     for qtype, count in tasks:
-        supported = count - shortages.get(qtype, 0)
+        supported = min((len(plan["items"][qtype]) for plan in plans), default=0)
         if supported < count:
             issues.append({
                 "question_type": qtype,
                 "requested_count": count,
-                "supported_count": max(0, supported),
+                "supported_count": supported,
                 "reason": "The catalog has no compatible grounded task for this question type and difficulty.",
                 "suggested_question_types": [],
             })

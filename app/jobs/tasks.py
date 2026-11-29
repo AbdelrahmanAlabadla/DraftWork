@@ -24,7 +24,7 @@ from app.offline.parser import ParserError
 from app.offline.chunk_store import ChunkStore
 from app.offline.structure_store import build_structure_payload
 from app.online.exam_builder import (
-    generate_exams, immutable_exam_request, request_fingerprint,
+    UnsupportedExamRequestError, generate_exams, immutable_exam_request, request_fingerprint,
 )
 from app.online.assessment_catalog import CatalogBatchIncompleteError, CatalogCompilationCancelled
 from app.online.eval_stats import summarize_pipeline_outcomes
@@ -68,6 +68,10 @@ def _question_shortage_warnings(
     warnings: list[dict[str, Any]] = []
     missing_ids = [str(value) for value in result.get("missing_slot_ids") or []]
     invalid_ids = [str(value) for value in result.get("invalid_slot_ids") or []]
+    planning_issues = {
+        issue.get("question_type"): issue for issue in result.get("planning_issues") or []
+        if isinstance(issue, dict)
+    }
     for qtype, count_per_model in tasks:
         requested = int(count_per_model) * int(num_models)
         produced = int(generated.get(qtype, 0))
@@ -91,6 +95,11 @@ def _question_shortage_warnings(
         ]
         if slot_ids:
             warning["missing_slot_ids"] = slot_ids
+        if issue := planning_issues.get(qtype):
+            supported = int(issue["supported_count"]) * int(num_models)
+            warning["catalog_supported_count"] = supported
+            warning["catalog_shortage_count"] = requested - supported
+            warning["catalog_shortage_reason"] = issue.get("reason")
         warnings.append(warning)
     return warnings
 
@@ -284,6 +293,8 @@ def _record_terminal_evaluation(
 
 
 def _public_error_message(exc: BaseException, operation: str) -> str:
+    if isinstance(exc, UnsupportedExamRequestError):
+        return str(exc)
     code = _error_code(exc)
     if code == "CATALOG_INSUFFICIENT" and isinstance(exc, CatalogBatchIncompleteError):
         return ("Assessment Catalog could not cover the requested exam: " + "; ".join(exc.insufficiencies))[:500]

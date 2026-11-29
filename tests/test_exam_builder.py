@@ -1171,7 +1171,7 @@ def test_generation_entries_keep_sources_and_profile_guidance_isolated():
     assert enriched[0]["assessment_guidance"]["task_operations"] == ["balance_equation"]
 
 
-def test_generation_preserves_supported_work_on_structured_planning_issue():
+def test_generation_rejects_malformed_planning_issue():
     with pytest.raises(RuntimeError, match="Generator refused an invalid reviewed plan"):
         exam_builder.generate_exams_node({
             "document_id": "doc",
@@ -1184,3 +1184,55 @@ def test_generation_preserves_supported_work_on_structured_planning_issue():
             }],
             "warnings": [],
         })
+
+
+@pytest.mark.parametrize("unsupported", ["equation", "fill_in_the_blank", "why"])
+@pytest.mark.parametrize("domain", ["STEM", "NON_STEM"])
+def test_generation_skips_reported_shortage_and_runs_supported_slots(monkeypatch, unsupported, domain):
+    tasks = [("mcq", 1), (unsupported, 4)]
+    calls = []
+
+    def generate(planned, *args, **kwargs):
+        calls.append(list(planned))
+        item = _mcq("supported")
+        item["slot_id"] = planned["mcq"][0]["slot_id"]
+        return {"mcq": [item], "true_false": [], "fill_in_the_blank": None}, []
+
+    monkeypatch.setattr(exam_builder, "_generate_obj_bundle", generate)
+    state = {
+        "tasks": tasks, "num_models": 1, "difficulty": "mix",
+        "assessment_profile": {"domain": domain},
+        "plans": [{"model_number": 1, "items": {
+            "mcq": [_reviewed_plan_item("mcq", "m1_mcq_1")], unsupported: [],
+        }}],
+        "planning_issues": [{"question_type": unsupported, "requested_count": 4,
+                             "supported_count": 0, "reason": "No eligible source task."}],
+    }
+    result = exam_builder.generate_exams_node(state)
+    assert calls == [["mcq"]]
+    assert len(result["generated_exams"][0]["questions"]["mcq"]) == 1
+    assert not result["generated_exams"][0]["questions"].get(unsupported)
+    assert any(f"0 of 4 requested {unsupported}" in warning for warning in result["warnings"])
+    assert state["tasks"] == [("mcq", 1), (unsupported, 4)]
+
+
+def test_generation_reports_when_every_requested_slot_is_unsupported():
+    with pytest.raises(exam_builder.UnsupportedExamRequestError, match="no eligible tasks.*4 equation"):
+        exam_builder.generate_exams_node({
+            "tasks": [("equation", 4)], "num_models": 1,
+            "plans": [{"model_number": 1, "items": {"equation": []}}],
+            "planning_issues": [{"question_type": "equation", "requested_count": 4,
+                                 "supported_count": 0}],
+        })
+
+
+def test_reviewed_layout_accepts_only_the_reported_supported_prefix():
+    from app.online.planner import plan_structure_errors
+
+    tasks = [("definition", 3)]
+    issues = [{"question_type": "definition", "requested_count": 3, "supported_count": 1}]
+    plan = [{"model_number": 1, "items": {"definition": [{"slot_id": "m1_definition_1"}]}}]
+    assert plan_structure_errors(plan, tasks, 1, issues) == []
+    assert plan_structure_errors(plan, tasks, 1)
+    plan[0]["items"]["definition"][0]["slot_id"] = "m1_definition_2"
+    assert plan_structure_errors(plan, tasks, 1, issues)

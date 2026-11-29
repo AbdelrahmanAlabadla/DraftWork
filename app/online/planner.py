@@ -60,16 +60,31 @@ VALID_TYPES = {
 
 def plan_structure_errors(
     plans: list[dict[str, Any]], tasks: list[tuple[str, int]], num_models: int,
+    planning_issues: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """Strict requested-layout gate independent of catalog shortage allowances."""
+    """Require the exact reviewed layout, accounting for explicit shortages."""
     errors: list[str] = []
+    supported = dict(tasks)
+    shortage_types: set[str] = set()
+    for issue in planning_issues or []:
+        qtype = issue.get("question_type") if isinstance(issue, dict) else None
+        if not isinstance(qtype, str) or qtype not in supported or qtype in shortage_types:
+            errors.append("Invalid or duplicate question type in planning shortage.")
+            continue
+        shortage_types.add(qtype)
+        count = issue.get("supported_count")
+        if (type(count) is not int or not 0 <= count < supported[qtype]
+                or issue.get("requested_count") != supported[qtype]):
+            errors.append(f"Invalid planning shortage counts for {qtype}.")
+            continue
+        supported[qtype] = count
     by_model = {int(plan.get("model_number") or 0): plan for plan in plans}
     for model_number in range(1, num_models + 1):
         plan = by_model.get(model_number)
         if plan is None:
             errors.append(f"Missing requested exam model {model_number}.")
             continue
-        for qtype, count in tasks:
+        for qtype, count in supported.items():
             actual = [
                 str(item.get("slot_id") or "")
                 for item in (plan.get("items") or {}).get(qtype) or []
@@ -1267,6 +1282,7 @@ def plan_exams(state: ExamState) -> dict[str, Any]:
     if catalog:
         if (
             catalog.get("catalog_compilation_complete") is not True
+            and catalog.get("partial_catalog_preflight_passed") is not True
             and (
                 "catalog_compilation_complete" in catalog
                 or "catalog_version" in catalog
@@ -1282,7 +1298,6 @@ def plan_exams(state: ExamState) -> dict[str, Any]:
         profile = dict(catalog.get("assessment_profile") or {})
         chunk_ids = {
             str(chunk.get("child_id"))
-            and catalog.get("partial_catalog_preflight_passed") is not True
             for chunk in state.get("retrieved_chunks") or [] if chunk.get("child_id")
         }
         errors = validate_assessment_profile(profile, tasks, chunk_ids, planning_issues)
