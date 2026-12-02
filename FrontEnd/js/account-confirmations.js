@@ -25,7 +25,6 @@ export async function saveConfirmation(body) {
 
 export function askConfirmation(kind) {
   return new Promise((resolve) => {
-    const previousFocus = document.activeElement;
     const dialog = document.createElement("dialog");
     dialog.className = "account-dialog";
     dialog.setAttribute("aria-labelledby", "confirmation-title");
@@ -58,12 +57,21 @@ export function askConfirmation(kind) {
     }
     form.append(actions);
     dialog.append(heading, text, form);
-    dialog.addEventListener("close", () => {
-      const result = dialog.returnValue === "accept" ? { suppress: checkbox.checked } : null;
+    function finish(accepted) {
+      dialog.close();
       dialog.remove();
-      resolve(result);
-      requestAnimationFrame(() => previousFocus?.focus());
-    }, { once: true });
+      resolve(accepted ? { suppress: checkbox.checked } : null);
+    }
+    // Settle during the dismissal event so a new selection cannot be dropped
+    // while the browser is still waiting to dispatch its queued close event.
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      finish(false);
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      finish(event.submitter?.value === "accept");
+    });
     document.body.append(dialog);
     dialog.showModal();
   });

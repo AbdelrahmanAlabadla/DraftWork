@@ -208,6 +208,38 @@ def test_auth_switch_and_clerk_completion_preserve_dashboard_destination(site, b
     page.wait_for_url(site + (destination if admin else "/access-denied.html"))
 
 
+def test_upload_can_reselect_same_file_during_copyright_dismissal(site, browser):
+    page = browser.new_page()
+    api = AccountAPI(page, site, signed_in=True)
+    api.state["legal_accepted"] = True
+    page.goto(site)
+    picker = page.locator("#fileInput")
+    picker.set_input_files({"name": "lesson.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-test"})
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_be_visible()
+    expect(picker).to_have_value("")
+
+    # Reselect as soon as the dismissal is handled, before any queued close event.
+    dialog.evaluate("""element => {
+        element.addEventListener("cancel", () => queueMicrotask(() => {
+            const picker = document.getElementById("fileInput");
+            const selection = new DataTransfer();
+            selection.items.add(new File(["%PDF-test"], "lesson.pdf", {type: "application/pdf"}));
+            picker.files = selection.files;
+            picker.dispatchEvent(new Event("change", {bubbles: true}));
+        }), {once: true});
+    }""")
+    page.keyboard.press("Escape")
+    agree = dialog.get_by_role("button", name="I Agree")
+    expect(agree).to_be_visible(timeout=5000)
+    assert api.uploads == 0
+    assert not api.state["copyright_confirmed"]
+    agree.click()
+    expect(page.locator(".section-check")).to_have_count(1)
+    assert api.uploads == 1
+    assert api.state["copyright_confirmed"]
+
+
 def test_upload_and_exam_dialogs_only_dispatch_after_confirmation(site, browser):
     page = browser.new_page()
     api = AccountAPI(page, site)
