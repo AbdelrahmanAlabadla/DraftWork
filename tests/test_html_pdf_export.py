@@ -83,6 +83,8 @@ def test_english_all_question_types_render_without_answer_leak():
         {"exam_title": "English Integration Exam", "class_name": "10A"},
         kind="student",
     )
+    definition = next(section for section in document["sections"] if section["qtype"] == "definition")
+    assert definition["items"][0]["response_lines"] == 1
     payload = _render(document)
     assert payload.startswith(b"%PDF")
     text = "\n".join(

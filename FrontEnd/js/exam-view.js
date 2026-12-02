@@ -5,7 +5,7 @@ import { buildDocumentIR } from "./document-ir.js";
 import { getJSON } from "./api.js";
 
 const RESPONSE_LINE = "_".repeat(92);
-const RESPONSE_LINE_COUNTS = { why: 3, equation: 5, word_problem: 5, essay: 22 };
+const RESPONSE_LINE_COUNTS = { definition: 1, why: 3, equation: 5, word_problem: 5, essay: 22 };
 const SECTION_ORDER = [
   "mcq", "fill_in_the_blank", "true_false", "definition",
   "why", "equation", "word_problem", "essay",
@@ -210,7 +210,7 @@ function renderQuestion(paper, question, language) {
     if (question.qtype === "mcq") {
       renderOptions(panel, question.options, language);
     }
-    if (["why", "equation", "word_problem", "essay"].includes(question.qtype)) {
+    if (Object.hasOwn(RESPONSE_LINE_COUNTS, question.qtype)) {
       const count = question.response_lines || RESPONSE_LINE_COUNTS[question.qtype] || 0;
       panel.appendChild(responseLines(count));
     }

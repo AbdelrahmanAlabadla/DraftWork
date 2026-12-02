@@ -38,26 +38,7 @@ export function partialExamSummary(record = {}) {
     (warning) => warning && typeof warning === "object"
       && warning.type === "question_shortage",
   );
-  const audit = record.metadata?.generation_audit || {};
-  const unresolved = [
-    ...(audit.final_unresolved_slots || []),
-    ...(audit.invalid_questions || []),
-    ...(audit.unrepairable_plan_slots || []),
-  ];
-  const seen = new Set();
-  const failedSlots = unresolved.filter((item) => {
-    const key = String(item?.slot_id || item?.question_id || "");
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).map((item) => ({
-    slot_id: String(item.slot_id || item.question_id || ""),
-    question_type: String(item.question_type || ""),
-    model_number: Number(item.model_number || String(item.slot_id || "").match(/^m(\d+)_/)?.[1] || 0),
-    reason: String(item.failure_reason || item.reason || item.what_is_wrong
-      || t("warning.partial.recovery_exhausted")),
-  }));
-  return { requested, generated, accepted, invalid, missing, shortages, failedSlots };
+  return { requested, generated, accepted, invalid, missing, shortages };
 }
 
 export function completionSummaryMessage(record = {}) {
@@ -82,53 +63,32 @@ export function renderPartialExamWarning(record = {}) {
     warning.textContent = "";
     return;
   }
-  const details = (summary.shortages || []).map((shortage) => {
-    const missing = shortage.missing_count ?? shortage.missing ?? 0;
-    const rawType = String(shortage.question_type || "question");
+  const invalidSlots = new Set((record.metadata?.generation_audit?.invalid_questions || [])
+    .map((item) => item.slot_id || item.question_id));
+  const multipleModels = (record.exams?.length || 0) > 1;
+  const details = summary.missing ? summary.shortages.flatMap((shortage) => {
+    const rawType = shortage.question_type || "question";
     const typeKey = `warning.qtype.${rawType}`;
-    const translatedType = t(typeKey);
-    const qtype = translatedType === typeKey ? rawType.replaceAll("_", " ") : translatedType;
-    const slots = (shortage.missing_slot_ids || []).join(", ");
-    const base = t("warning.partial.item", { missing, qtype });
-    const entry = slots ? `${base} (${slots})` : base;
-    const unsupported = Number(shortage.catalog_shortage_count || 0);
-    return unsupported > 0
-      ? `${entry}. ${t("warning.partial.catalog_shortage", { count: unsupported, qtype })}`
-      : entry;
-  });
-  const fallbackMessages = (record.warnings || [])
-    .filter((item) => item && typeof item === "object" && item.type === "difficulty_fallback")
-    .map((item) => {
-      const counts = Object.entries(item.fallback_counts || {})
-        .map(([level, count]) => `${count} ${t(`difficulty.${level}`)}`)
-        .join(", ");
-      return t("warning.difficulty_fallback", {
-        requested: t(`difficulty.${item.requested_difficulty}`),
-        matched: item[`${item.requested_difficulty}_count`] || 0,
-        substitutions: counts,
-      });
-    })
-    .filter(Boolean);
-  const missingCount = summary.missing;
-  const missingMessage = details.length
-    ? t("warning.partial.missing", { details: details.join(", ") })
-    : (missingCount ? t("warning.partial.missing", { details: String(missingCount) }) : "");
-  const failed = summary.failedSlots.map((item) => {
-    const type = item.question_type || item.slot_id.split("_").slice(1, -1).join("_");
-    const translated = t(`warning.qtype.${type}`);
-    const label = translated === `warning.qtype.${type}` ? type.replaceAll("_", " ") : translated;
-    const index = item.slot_id.match(/_(\d+)$/)?.[1] || "";
-    return t("warning.partial.failed_item", {
-      model: item.model_number || "?", type: label, index, reason: item.reason,
+    const translated = t(typeKey);
+    const type = translated === typeKey ? rawType.replaceAll("_", " ") : translated;
+    const slots = [...new Set(shortage.missing_slot_ids || [])]
+      .filter((slot) => !invalidSlots.has(slot));
+    const numbered = slots.flatMap((slot) => {
+      const match = /^m(\d+)_.+_(\d+)$/.exec(slot);
+      if (!match) return [];
+      const [, model, number] = match;
+      return [t(multipleModels ? "warning.partial.missing_model_number" : "warning.partial.missing_number",
+        { type, model, number })];
     });
-  });
-  warning.textContent = [
-    t("warning.partial.heading"),
-    t("warning.partial.counts", summary),
-    missingMessage,
-    failed.length ? `${t("warning.partial.failed_heading")} ${failed.join(" ")}` : "",
-    ...fallbackMessages,
-  ].filter(Boolean).join("\n");
+    if (numbered.length) return numbered;
+    return !summary.invalid && shortage.missing_count
+      ? [t("warning.partial.missing", { details: t("warning.partial.item", { missing: shortage.missing_count, qtype: type }) })]
+      : [];
+  }) : [];
+  if (summary.missing && !details.length) {
+    details.push(t("warning.partial.missing", { details: summary.missing }));
+  }
+  warning.textContent = [t("warning.partial.counts", summary), ...details].join("\n");
   warning.dir = record.metadata?.document_language === "ar" ? "rtl" : "auto";
   warning.hidden = false;
 }

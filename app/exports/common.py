@@ -170,6 +170,7 @@ _WINDOWS_RESERVED_NAMES = {
 def response_line_count(qtype: str) -> int:
     """Return the fixed number of student writing lines for an open question."""
     return {
+        "definition": 1,
         "why": WHY_RESPONSE_LINES,
         "equation": EQUATION_RESPONSE_LINES,
         "word_problem": WORD_PROBLEM_RESPONSE_LINES,

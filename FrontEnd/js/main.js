@@ -14,7 +14,6 @@ import { initExport } from "./export.js";
 import { initAuthNavigation } from "./auth.js";
 import { accountConfirmations, askConfirmation, saveConfirmation } from "./account-confirmations.js";
 import { initMyExamsDialog, loadExamIntoPreview } from "./my-exams-dialog.js";
-import { loadUsageDashboard } from "./usage-dashboard.js";
 
 initI18n();
 // Account controls load independently so a slow Clerk CDN never blocks the
@@ -338,7 +337,6 @@ function initGenerate() {
         }
         state.examId = examId;
         renderGeneratedExam(examResponse.data);
-        loadUsageDashboard(examId).catch(() => {});
         generationCompleted = true;
         genStatus.classList.add("complete");
         renderGenerationProgress("completed", 100);
