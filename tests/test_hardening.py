@@ -275,12 +275,14 @@ def test_parser_schema_failure_persists_a_specific_safe_reason():
 
 @pytest.mark.skipif(not supports_deadlines(), reason="SIGALRM deadline requires Linux main thread")
 def test_generation_deadline_interrupts_running_task(monkeypatch):
+    job_id = "22222222-2222-4222-8222-222222222222"
     job = {
         "document_id": "document-1",
         "session_id": "session-1",
         "claim_generation": 1,
         "checkpoint_revision": 0,
         "request_data": {
+            "exam_id": "exam_deadline_test",
             "tasks": [["mcq", 1]],
             "num_models": 1,
             "child_ids": ["child-1"],
@@ -301,17 +303,18 @@ def test_generation_deadline_interrupts_running_task(monkeypatch):
         "fail_job",
         lambda job_id, code, message, **_kwargs: failures.append((job_id, code, message)),
     )
+    monkeypatch.setattr(task_module, "_record_terminal_evaluation", lambda *_a, **_k: None)
     monkeypatch.setattr(task_module, "_heartbeat", lambda *_: nullcontext())
     monkeypatch.setattr(task_module, "generate_exams", lambda *args, **kwargs: time.sleep(2))
 
     started = time.monotonic()
     with pytest.raises(DeadlineExceeded):
-        task_module.generate_exam.run("generation-job-1")
+        task_module.generate_exam.run(job_id)
 
     assert time.monotonic() - started < 0.5
     assert failures == [
         (
-            "generation-job-1",
+            job_id,
             "TIMEOUT",
             "Generation exceeded its configured time limit",
         )

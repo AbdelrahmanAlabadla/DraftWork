@@ -16,3 +16,13 @@ os.environ.setdefault("ENABLE_LEGACY_SYNC_API", "true")
 def block_unmocked_llm_providers(monkeypatch):
     """Offline pytest is fail-closed; individual mocks may override the guard."""
     install(monkeypatch)
+
+
+@pytest.fixture
+def offline_routed_clients(monkeypatch, block_unmocked_llm_providers):
+    """Allow real routing and client setup when a test mocks the response."""
+    from app import config
+    from app.llm import deepseek
+
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "offline-test-placeholder")
+    monkeypatch.setattr(deepseek, "DEEPSEEK_API_KEY", "offline-test-placeholder")

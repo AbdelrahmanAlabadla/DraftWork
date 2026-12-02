@@ -18,9 +18,11 @@ def test_mocked_validator_scheduler_limit_mapping_and_failure_isolation(
     lock = threading.Lock()
     active = 0
     peak = 0
+    admitted = 0
+    first_wave = threading.Barrier(limit)
 
     def request(index: int):
-        nonlocal active, peak
+        nonlocal active, peak, admitted
         with scheduler.llm_request_slot(
             agent="task_alignment_validator", operation="mock_validation",
             provider="offline",
@@ -28,7 +30,12 @@ def test_mocked_validator_scheduler_limit_mapping_and_failure_isolation(
             with lock:
                 active += 1
                 peak = max(peak, active)
+                admitted += 1
+                wait_for_full_capacity = admitted <= limit
             try:
+                # Keep the first admitted requests in flight until the gate fills.
+                if wait_for_full_capacity:
+                    first_wave.wait(timeout=10)
                 time.sleep(0.02 + (index % 5) * 0.001)
                 if index in {17, 43}:
                     raise TimeoutError("mock timeout")

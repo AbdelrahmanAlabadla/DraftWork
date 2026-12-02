@@ -38,6 +38,7 @@ def test_clerk_identity_uses_verified_subject(monkeypatch):
             )
 
     monkeypatch.setattr(clerk_auth, "Clerk", lambda **kwargs: FakeClient())
+    monkeypatch.setattr(clerk_auth.config, "CLERK_PUBLISHABLE_KEY", "offline-example")
     monkeypatch.setattr(clerk_auth.config, "CLERK_SECRET_KEY", "server-secret")
     request = SimpleNamespace(headers={"Authorization": "Bearer token"})
     identity = asyncio.run(clerk_auth.authenticate(request))

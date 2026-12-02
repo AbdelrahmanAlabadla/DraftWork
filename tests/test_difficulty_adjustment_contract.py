@@ -13,6 +13,9 @@ from app.logging_conf import current_job_id, set_job_context
 from app.online import assessment_catalog, difficulty_adjustment, graph, planner
 
 
+pytestmark = pytest.mark.usefixtures("offline_routed_clients")
+
+
 def _catalog_task() -> dict:
     return {
         "task_id": "task_linear",

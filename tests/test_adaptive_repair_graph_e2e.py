@@ -165,7 +165,7 @@ def test_saved_poncho_repair_is_staged_and_revalidated(monkeypatch, domain, outc
         assert validated["repair_manifest"][0]["repair_type"] == "replace_assignment"
 
 
-def test_mcq_conflict_reconciles_then_revalidates_with_production_nodes(monkeypatch):
+def test_mcq_conflict_reconciles_then_revalidates_with_production_nodes(monkeypatch, offline_routed_clients):
     question = _mcq()
     answer_issue = _issue("answer_inconsistent", ["solution_certificate"],
                           "Certificate says option A.", "Use option C.")
@@ -228,7 +228,7 @@ def test_mcq_conflict_reconciles_then_revalidates_with_production_nodes(monkeypa
     assert first["question_repair_attempts"] == {"m1_mcq_4": 1}
 
 
-def test_tf5_descriptive_metadata_stages_atomically_and_reaches_revalidation(monkeypatch):
+def test_tf5_descriptive_metadata_stages_atomically_and_reaches_revalidation(monkeypatch, offline_routed_clients):
     slot_id, qid = "m1_true_false_5", "model1_true_false_5"
     old_certificate = {
         "method": "old", "important_givens": ["(1,2,3)"],

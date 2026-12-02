@@ -790,6 +790,7 @@ def test_parse_review_builds_order_indexed_rows():
 
 
 def test_review_titles_keeps_good_replaces_bad(monkeypatch):
+    monkeypatch.setattr(tg, "TITLE_REVIEW_ENABLED", True)
     # Nouns always "grammatical" in this deterministic context.
     monkeypatch.setattr(tg, "is_noun_phrase", lambda title: True)
 
@@ -809,6 +810,7 @@ def test_review_titles_keeps_good_replaces_bad(monkeypatch):
 
 
 def test_review_titles_refines_polished_title(monkeypatch):
+    monkeypatch.setattr(tg, "TITLE_REVIEW_ENABLED", True)
     monkeypatch.setattr(tg, "is_noun_phrase", lambda title: True)
 
     def responder(prompt):
@@ -822,6 +824,7 @@ def test_review_titles_refines_polished_title(monkeypatch):
 
 
 def test_review_titles_ignores_low_conf_verification(monkeypatch):
+    monkeypatch.setattr(tg, "TITLE_REVIEW_ENABLED", True)
     # Rewrite proposed but a low re-score keeps the better-scoring candidate.
     monkeypatch.setattr(tg, "is_noun_phrase", lambda title: True)
     calls = {"n": 0}

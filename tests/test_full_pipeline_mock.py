@@ -64,7 +64,7 @@ def _pass_report(exam: dict) -> dict:
     }
 
 
-def test_full_two_model_pipeline_real_validation_assembly_and_export(monkeypatch):
+def test_full_two_model_pipeline_real_validation_assembly_and_export(monkeypatch, offline_routed_clients):
     from app.online import duplicate_judge, multi_validator
 
     def no_duplicate(_client, _prompt, **kwargs):
