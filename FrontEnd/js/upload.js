@@ -143,6 +143,12 @@ async function handleFile(file) {
     setUploadStatus("error", t("status.unsupported_pdf"));
     return;
   }
+  if (file.size > 100 * 1024 * 1024) {
+    setUploadStatus("error", document.documentElement.lang === "ar"
+      ? "\u0627\u0644\u062d\u062f \u0627\u0644\u0623\u0642\u0635\u0649 \u0644\u062d\u062c\u0645 \u0645\u0644\u0641 PDF \u0647\u0648 \u0661\u0660\u0660 \u0645\u064a\u0628\u064a \u0628\u0627\u064a\u062a."
+      : "The maximum PDF size is 100 MiB.");
+    return;
+  }
   uploadGateBusy = true;
   try {
     const confirmations = await accountConfirmations("/#uploadZone");

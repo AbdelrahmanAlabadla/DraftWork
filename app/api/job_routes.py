@@ -22,7 +22,7 @@ from app.api.export_routes import (
     _selected_models,
     _zip_response,
 )
-from app.api.session_middleware import optional_user_id, require_session_id
+from app.api.session_middleware import optional_user_id, require_session_id, require_user_id
 from app.file_storage import get_file_storage
 from app.file_validation import InvalidPdfError, validate_pdf
 from app.jobs import service as job_service
@@ -170,16 +170,21 @@ def _generation_payload(body: GenerateRequest) -> dict[str, Any]:
     question_count = sum(count for _, count in tasks)
     if not tasks:
         raise HTTPException(status_code=400, detail="Request at least one question")
-    if question_count > config.MAX_QUESTIONS_PER_GENERATION:
+    if question_count > config.PUBLIC_MAX_QUESTIONS_PER_MODEL:
         raise HTTPException(
             status_code=400,
-            detail=f"A generation job may request at most {config.MAX_QUESTIONS_PER_GENERATION} questions",
+            detail=f"A model may request at most {config.PUBLIC_MAX_QUESTIONS_PER_MODEL} questions",
         )
     num_models = int(body.num_models or 1)
     if not 1 <= num_models <= config.MAX_MODELS_PER_GENERATION:
         raise HTTPException(
             status_code=400,
             detail=f"num_models must be between 1 and {config.MAX_MODELS_PER_GENERATION}",
+        )
+    if question_count * num_models > config.PUBLIC_MAX_QUESTIONS_PER_JOB:
+        raise HTTPException(
+            status_code=400,
+            detail=f"A generation job may request at most {config.PUBLIC_MAX_QUESTIONS_PER_JOB} questions across all models",
         )
     difficulty = str(body.difficulty or "easy").lower()
     if difficulty not in _VALID_DIFFICULTIES:
@@ -223,6 +228,7 @@ def _generation_payload(body: GenerateRequest) -> dict[str, Any]:
 async def create_document(
     file: UploadFile = File(...),
     session_id: str = Depends(require_session_id),
+    user_id: str = Depends(require_user_id),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     idempotency_key = _validate_idempotency_key(idempotency_key)
@@ -236,6 +242,7 @@ async def create_document(
     size = 0
     storage = get_file_storage()
 
+    upload_limit = min(config.MAX_UPLOAD_BYTES, config.PUBLIC_MAX_UPLOAD_BYTES)
     with tempfile.TemporaryDirectory(prefix="genexam-upload-") as directory:
         temporary = Path(directory) / "source.pdf"
         with temporary.open("wb") as destination:
@@ -244,15 +251,15 @@ async def create_document(
                 if not chunk:
                     break
                 size += len(chunk)
-                if size > config.MAX_UPLOAD_BYTES:
+                if size > upload_limit:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"PDF exceeds the {config.MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit",
+                        detail=f"PDF exceeds the {upload_limit // (1024 * 1024)} MiB limit",
                     )
                 digest.update(chunk)
                 destination.write(chunk)
         try:
-            validate_pdf(temporary)
+            validate_pdf(temporary, max_pages=config.PUBLIC_MAX_PDF_PAGES)
         except InvalidPdfError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         storage.put_file(storage_key, temporary)
@@ -261,6 +268,7 @@ async def create_document(
         if idempotency_key:
             document, job, reused = repositories.create_document_with_job_idempotent(
                 session_id=session_id,
+                user_id=user_id,
                 filename=filename,
                 media_type="application/pdf",
                 size_bytes=size,
@@ -275,6 +283,7 @@ async def create_document(
         else:
             document, job = repositories.create_document_with_job(
                 session_id=session_id,
+                user_id=user_id,
                 filename=filename,
                 media_type="application/pdf",
                 size_bytes=size,
@@ -288,6 +297,9 @@ async def create_document(
         else:
             job_service.enqueue_ingestion(str(job["id"]))
             repositories.mark_job_dispatched(str(job["id"]))
+    except repositories.JobLimitExceeded as exc:
+        storage.delete(storage_key)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except repositories.IdempotencyConflict as exc:
         storage.delete(storage_key)
         raise HTTPException(status_code=409, detail=str(exc))
@@ -351,7 +363,7 @@ def create_exam_job(
     document_id: uuid.UUID,
     body: GenerateRequest,
     session_id: str = Depends(require_session_id),
-    user_id: str | None = Depends(optional_user_id),
+    user_id: str = Depends(require_user_id),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> dict[str, Any]:
     idempotency_key = _validate_idempotency_key(idempotency_key)
@@ -365,9 +377,10 @@ def create_exam_job(
             session_id=session_id,
             document_id=str(document_id),
             request_data=payload,
+            public=True,
             user_id=user_id,
             idempotency_key=idempotency_key,
-            request_hash=_request_hash(payload) if idempotency_key else None,
+            request_hash=_request_hash({"document_id": str(document_id), **payload}) if idempotency_key else None,
         )
     except repositories.ResourceNotFound as exc:
         raise _http_not_found(exc)
@@ -375,6 +388,8 @@ def create_exam_job(
         raise HTTPException(status_code=409, detail=str(exc))
     except repositories.JobLimitExceeded as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except repositories.GenerationQuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except repositories.GenerationRateLimitExceeded as exc:
         raise HTTPException(
             status_code=429,

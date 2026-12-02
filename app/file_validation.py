@@ -10,8 +10,8 @@ class InvalidPdfError(ValueError):
     pass
 
 
-def validate_pdf(path: str | Path) -> None:
-    """Validate the complete PDF container without imposing a page-count limit."""
+def validate_pdf(path: str | Path, *, max_pages: int | None = None) -> None:
+    """Validate the PDF container and optionally enforce a page limit."""
     candidate = Path(path)
     try:
         with candidate.open("rb") as source:
@@ -27,8 +27,9 @@ def validate_pdf(path: str | Path) -> None:
                 raise InvalidPdfError("Encrypted PDFs are not supported")
         if reader.trailer.get("/Root") is None:
             raise InvalidPdfError("The PDF document catalog is missing")
-        # Resolve the page tree to detect broken cross-references. There is
-        # intentionally no maximum page-count policy.
+        # Resolve the page tree instead of trusting the PDF header.
+        if max_pages is not None and len(reader.pages) > max_pages:
+            raise InvalidPdfError(f"A PDF may contain at most {max_pages} pages")
         len(reader.pages)
     except InvalidPdfError:
         raise
