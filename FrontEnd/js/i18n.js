@@ -56,6 +56,8 @@ const STRINGS = {
     "warning.partial.catalog_shortage": "The selected material had no eligible tasks for {count} {qtype} question slots.",
     "warning.difficulty_fallback": "Requested {requested} difficulty. The final exam contains {matched} at the requested level and {substitutions} because the selected material could not support the requested distribution.",
     "warning.partial.missing": "Missing: {details}.",
+    "warning.partial.missing_number": "Missing question: {type} #{number}",
+    "warning.partial.missing_model_number": "Missing question: Model {model}, {type} #{number}",
     "warning.partial.detail": "{missing} {qtype} questions could not be generated because {reason}.",
     "warning.partial.recorded": "The issue has been recorded.",
     "warning.partial.heading": "Exam completed partially",
@@ -63,16 +65,6 @@ const STRINGS = {
     "warning.partial.failed_heading": "Failed:",
     "warning.partial.failed_item": "Model {model} — {type} {index}. Reason: {reason}",
     "warning.partial.recovery_exhausted": "Recovery exhausted without a valid accepted question.",
-    "usage.title": "Provider usage by agent",
-    "usage.total": "Calls: {calls} · Tokens: {tokens} · Cost: {cost} · Provider latency: {latency} · Job wall time: {wall}",
-    "usage.agent": "Agent",
-    "usage.calls": "Calls",
-    "usage.input": "Input tokens",
-    "usage.output": "Output tokens",
-    "usage.reasoning": "Reasoning tokens",
-    "usage.cost": "Cost",
-    "usage.latency": "Latency",
-    "usage.unknown": "unknown",
     "recovery_phase.model": "Model {model}: {phase}",
     "recovery_phase.validating": "Validating",
     "recovery_phase.duplicate_check": "Duplicate check",
@@ -254,6 +246,8 @@ const STRINGS = {
     "warning.partial.catalog_shortage": "لم توفر المادة المختارة مهام مؤهلة لعدد {count} من أسئلة {qtype}.",
     "warning.difficulty_fallback": "تم طلب مستوى {requested}. يحتوي الاختبار النهائي على {matched} بالمستوى المطلوب و{substitutions} لأن المادة المحددة لم تدعم التوزيع المطلوب.",
     "warning.partial.missing": "المفقود: {details}.",
+    "warning.partial.missing_number": "السؤال المفقود: {type} رقم {number}",
+    "warning.partial.missing_model_number": "السؤال المفقود: النموذج {model}، {type} رقم {number}",
     "warning.partial.detail": "تعذّر إنشاء {missing} أسئلة من نوع {qtype} لأن {reason}.",
     "warning.partial.recorded": "تم تسجيل المشكلة.",
     "warning.partial.heading": "اكتمل الاختبار جزئيًا",
@@ -261,16 +255,6 @@ const STRINGS = {
     "warning.partial.failed_heading": "الأسئلة الفاشلة:",
     "warning.partial.failed_item": "النموذج {model} — {type} {index}. السبب: {reason}",
     "warning.partial.recovery_exhausted": "استُنفدت محاولات الاسترداد دون سؤال صالح ومقبول.",
-    "usage.title": "استخدام المزوّد حسب الوكيل",
-    "usage.total": "الطلبات: {calls} · الرموز: {tokens} · التكلفة: {cost} · زمن المزوّد: {latency} · زمن المهمة: {wall}",
-    "usage.agent": "الوكيل",
-    "usage.calls": "الطلبات",
-    "usage.input": "رموز الإدخال",
-    "usage.output": "رموز الإخراج",
-    "usage.reasoning": "رموز الاستدلال",
-    "usage.cost": "التكلفة",
-    "usage.latency": "الزمن",
-    "usage.unknown": "غير معروف",
     "recovery_phase.model": "النموذج {model}: {phase}",
     "recovery_phase.validating": "جارٍ التحقق",
     "recovery_phase.duplicate_check": "فحص التكرار",
@@ -399,7 +383,94 @@ const STRINGS = {
   },
 };
 
-let current = localStorage.getItem("ui_lang") || "en";
+const accountStrings = {
+  en: {
+    "legal.navigation": "Legal",
+    "legal.terms": "Terms and Conditions",
+    "legal.privacy": "Privacy Policy",
+    "legal.cookies": "Cookie Policy",
+    "account.sign_in": "Sign in",
+    "account.sign_up": "Create an account",
+    "account.dashboard": "Evaluation dashboard",
+    "account.my_exams": "My Exams",
+    "account.signin_title": "Sign in to DraftWork",
+    "account.signup_title": "Create your DraftWork account",
+    "account.signin_help": "Continue with Google or use your email and password.",
+    "account.signup_help": "Continue with Google or register with email and password.",
+    "account.signin_switch": "New to DraftWork?",
+    "account.signup_switch": "Already have an account?",
+    "account.back": "Back to DraftWork",
+    "page.not_found": "404 — Page not found",
+    "page.not_found_help": "The page may have moved, or the address may be incorrect.",
+    "account.loading": "Loading secure account access…",
+    "account.unavailable": "Account access is temporarily unavailable. Please try again.",
+    "account.sign_in_required": "Sign in to continue.",
+    "account.dashboard_session": "Your dashboard session could not be established. Allow essential Clerk cookies and try again.",
+    "account.version_changed": "The document version has changed. Reload this page and review the current documents.",
+    "account.denied_title": "Access Denied",
+    "account.denied_text": "This account is not authorized to access the evaluation dashboard.",
+    "account.legal_title": "Review DraftWork’s legal documents",
+    "account.legal_help": "Read both documents before continuing. Acknowledging the Privacy Policy means you have read it.",
+    "account.legal_terms": "I agree to the Terms and Conditions.",
+    "account.legal_privacy": "I acknowledge that I have read the Privacy Policy.",
+    "account.continue": "Continue",
+    "account.cancel": "Cancel",
+    "account.copyright_title": "Copyright and Uploaded Content",
+    "account.copyright_text": "I confirm that I own the necessary rights or have obtained the appropriate permissions to upload and process documents using DraftWork. I understand that I am responsible for ensuring that my uploaded content does not violate applicable copyright laws or third-party rights.",
+    "account.copyright_agree": "I Agree",
+    "account.ai_title": "AI-generated content",
+    "account.ai_text": "DraftWork uses artificial intelligence to generate educational assessments. Generated questions, answers and explanations may contain errors or inaccuracies. Please review all generated content before using it for educational or examination purposes.",
+    "account.ai_hide": "Don't show this message again",
+    "account.ai_agree": "I Understand",
+    "account.reselect": "Choose your PDF again to upload it.",
+  },
+  ar: {
+    "legal.navigation": "المستندات القانونية",
+    "legal.terms": "الشروط والأحكام",
+    "legal.privacy": "سياسة الخصوصية",
+    "legal.cookies": "سياسة ملفات تعريف الارتباط",
+    "account.sign_in": "تسجيل الدخول",
+    "account.sign_up": "إنشاء حساب",
+    "account.dashboard": "لوحة التقييم",
+    "account.my_exams": "اختباراتي",
+    "account.signin_title": "تسجيل الدخول إلى DraftWork",
+    "account.signup_title": "إنشاء حساب في DraftWork",
+    "account.signin_help": "تابع باستخدام Google أو سجّل الدخول بالبريد الإلكتروني وكلمة المرور.",
+    "account.signup_help": "تابع باستخدام Google أو أنشئ حسابًا بالبريد الإلكتروني وكلمة المرور.",
+    "account.signin_switch": "هل تستخدم DraftWork لأول مرة؟",
+    "account.signup_switch": "هل لديك حساب بالفعل؟",
+    "account.back": "العودة إلى DraftWork",
+    "page.not_found": "404 — الصفحة غير موجودة",
+    "page.not_found_help": "ربما نُقلت الصفحة إلى مكان آخر، أو أن العنوان غير صحيح.",
+    "account.loading": "جارٍ تحميل شاشة الدخول الآمن…",
+    "account.unavailable": "يتعذر الوصول إلى الحساب مؤقتًا. يرجى المحاولة مجددًا.",
+    "account.sign_in_required": "سجّل الدخول للمتابعة.",
+    "account.dashboard_session": "تعذّر بدء جلسة لوحة التقييم. اسمح بملفات Clerk الضرورية وحاول مجددًا.",
+    "account.version_changed": "تغيّر إصدار المستند. حدّث الصفحة وراجع المستندات الحالية.",
+    "account.denied_title": "الوصول مرفوض",
+    "account.denied_text": "لا يملك هذا الحساب صلاحية الوصول إلى لوحة التقييم.",
+    "account.legal_title": "مراجعة مستندات DraftWork القانونية",
+    "account.legal_help": "يرجى قراءة المستندين قبل المتابعة. الإقرار بسياسة الخصوصية يعني أنك قرأتها.",
+    "account.legal_terms": "أوافق على الشروط والأحكام.",
+    "account.legal_privacy": "أقرّ بأنني قرأت سياسة الخصوصية.",
+    "account.continue": "متابعة",
+    "account.cancel": "إلغاء",
+    "account.copyright_title": "حقوق النشر والمحتوى المرفوع",
+    "account.copyright_text": "أقر بأنني أمتلك الحقوق اللازمة أو حصلت على الأذونات المناسبة لرفع المستندات ومعالجتها باستخدام DraftWork، وأدرك أنني مسؤول عن التأكد من أن المحتوى الذي أقوم برفعه لا ينتهك قوانين حقوق النشر المعمول بها أو حقوق الأطراف الأخرى.",
+    "account.copyright_agree": "أوافق",
+    "account.ai_title": "محتوى مولّد بالذكاء الاصطناعي",
+    "account.ai_text": "يستخدم DraftWork الذكاء الاصطناعي لإنشاء الاختبارات والتقييمات التعليمية. قد تحتوي الأسئلة والإجابات والشروحات المولّدة على أخطاء أو معلومات غير دقيقة. يرجى مراجعة جميع المحتويات المولّدة قبل استخدامها لأغراض تعليمية أو في الاختبارات.",
+    "account.ai_hide": "لا تعرض هذه الرسالة مرة أخرى",
+    "account.ai_agree": "أفهم ذلك",
+    "account.reselect": "اختر ملف PDF مرة أخرى لرفعه.",
+  },
+};
+
+Object.assign(STRINGS.en, accountStrings.en);
+Object.assign(STRINGS.ar, accountStrings.ar);
+let current = "en";
+try { if (localStorage.getItem("ui_lang") === "ar") current = "ar"; } catch (_) {}
+export function uiLanguage() { return current; }
 
 export function uiLang() {
   return current;
@@ -417,6 +488,17 @@ export function t(key, params) {
 
 export function localizedError(detail, fallbackKey, params) {
   const message = String(detail || "").trim();
+  const accountErrors = {
+    authentication_required: "account.sign_in_required",
+    invalid_session: "account.sign_in_required",
+    authentication_unavailable: "account.unavailable",
+    access_denied: "account.denied_text",
+    legal_acceptance_required: "account.legal_title",
+    copyright_confirmation_required: "account.copyright_title",
+    ai_disclosure_required: "account.ai_title",
+    confirmation_version_changed: "account.version_changed",
+  };
+  if (Object.hasOwn(accountErrors, message)) return t(accountErrors[message]);
   if (current === "ar") {
     return /[\u0600-\u06ff]/.test(message) ? message : t(fallbackKey, params);
   }
@@ -456,7 +538,7 @@ export function applyContentDirection(element, value, fallback = "en") {
 export function applyUiLanguage(lang) {
   if (!STRINGS[lang]) return;
   current = lang;
-  localStorage.setItem("ui_lang", lang);
+  try { localStorage.setItem("ui_lang", lang); } catch (_) {}
   const rtl = lang === "ar";
   document.documentElement.lang = lang;
   document.documentElement.dir = rtl ? "rtl" : "ltr";

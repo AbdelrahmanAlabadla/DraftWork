@@ -12,8 +12,8 @@ import { step, toggleType, updateTotal } from "./qtypes.js";
 import { copyExam, renderExamOutput } from "./exam-view.js";
 import { initExport } from "./export.js";
 import { initAuthNavigation } from "./auth.js";
+import { accountConfirmations, askConfirmation, saveConfirmation } from "./account-confirmations.js";
 import { initMyExamsDialog, loadExamIntoPreview } from "./my-exams-dialog.js";
-import { loadUsageDashboard } from "./usage-dashboard.js";
 
 initI18n();
 // Account controls load independently so a slow Clerk CDN never blocks the
@@ -227,6 +227,7 @@ function initGenerate() {
   });
 
   btn.addEventListener("click", async () => {
+    if (btn.disabled) return;
     if (!state.uploadDone) {
       alert(t("alert.upload_first"));
       return;
@@ -236,7 +237,31 @@ function initGenerate() {
       return;
     }
 
+    const perModel = Object.entries(state.counts).reduce(
+      (sum, [type, count]) => sum + (state.enabled[type] ? Number(count) : 0), 0
+    );
+    if (state.numModels > 4 || perModel > 50 || perModel * state.numModels > 100) {
+      alert(document.documentElement.lang === "ar"
+        ? "\u0627\u0644\u062d\u062f \u0627\u0644\u0623\u0642\u0635\u0649 \u0665\u0660 \u0633\u0624\u0627\u0644\u064b\u0627 \u0644\u0643\u0644 \u0646\u0645\u0648\u0630\u062c\u060c \u0648\u0664 \u0646\u0645\u0627\u0630\u062c\u060c \u0648\u0661\u0660\u0660 \u0633\u0624\u0627\u0644 \u0644\u062c\u0645\u064a\u0639 \u0627\u0644\u0646\u0645\u0627\u0630\u062c."
+        : "Maximum 50 questions per model, 4 models, and 100 questions across all models.");
+      return;
+    }
+
     btn.disabled = true;
+    let disclosure;
+    try {
+      disclosure = await accountConfirmations("/#generateBtn");
+      if (!disclosure) { btn.disabled = false; return; }
+      if (!disclosure.ai_disclaimer_suppressed) {
+        const consent = await askConfirmation("ai");
+        if (!consent) { btn.disabled = false; return; }
+        if (consent.suppress) await saveConfirmation({ kind: "ai", version: disclosure.ai_version });
+      }
+    } catch (_) {
+      btn.disabled = false;
+      alert(t("account.unavailable"));
+      return;
+    }
     cancellationRequested = false;
     generationCompleted = false;
     generationFailed = false;
@@ -291,7 +316,8 @@ function initGenerate() {
         `generation:${state.currentDocId}`
       );
       const { ok, status, data } = await postJSON(
-        `/documents/${state.currentDocId}/exam-jobs`, body, operation.key
+        `/documents/${state.currentDocId}/exam-jobs`, body, operation.key,
+        { "X-AI-Disclosure": disclosure.ai_version }
       );
       if (ok && data.job_id) {
         completeIdempotentOperation(operation);
@@ -311,7 +337,6 @@ function initGenerate() {
         }
         state.examId = examId;
         renderGeneratedExam(examResponse.data);
-        loadUsageDashboard(examId).catch(() => {});
         generationCompleted = true;
         genStatus.classList.add("complete");
         renderGenerationProgress("completed", 100);

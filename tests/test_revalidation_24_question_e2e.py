@@ -79,7 +79,7 @@ def _fixture():
             [{"model_number": 1, "items": plan_sections}])
 
 
-def test_24_question_validation_repair_revalidation_commit(monkeypatch):
+def test_24_question_validation_repair_revalidation_commit(monkeypatch, offline_routed_clients):
     exam, plans, sources, plan_list = _fixture()
     target = "q-mcq-1"
     phase = {"value": "initial"}

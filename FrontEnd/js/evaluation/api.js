@@ -1,5 +1,6 @@
 /** Authenticated JSON client for the evaluation API. */
 import { authHeaders } from "../../js/auth.js";
+import { localizedError } from "../i18n.js";
 
 const BASE = "/api/v1/evaluation";
 
@@ -52,7 +53,7 @@ async function request(method, path, { params = {}, body = null, headers = {} } 
       (typeof data.detail === "string" && data.detail) ||
       data.error?.message ||
       `Request failed with status ${response.status}`;
-    throw new ApiError(detail, {
+    throw new ApiError(localizedError(detail, "account.unavailable"), {
       status: response.status,
       code: data.error?.code || (response.status === 401 ? "AUTH" : ""),
       retryable: response.status >= 500,

@@ -31,6 +31,10 @@ class JobLimitExceeded(RuntimeError):
     pass
 
 
+class GenerationQuotaExceeded(RuntimeError):
+    pass
+
+
 class GenerationRateLimitExceeded(RuntimeError):
     def __init__(self, retry_after_seconds: int) -> None:
         super().__init__("Generation rate limit exceeded")
@@ -177,6 +181,11 @@ def claim_session(session_id: str, user_id: str) -> dict[str, Any]:
             )
             claimed = cursor.fetchone()
             cursor.execute(
+                """UPDATE documents SET user_id = %s
+                   WHERE session_id = %s AND user_id IS NULL""",
+                (user_id, session_id),
+            )
+            cursor.execute(
                 """UPDATE exams SET user_id = %s
                    WHERE session_id = %s AND user_id IS NULL""",
                 (user_id, session_id),
@@ -200,22 +209,74 @@ def get_user(user_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def _lock_account(cursor, user_id: str) -> str:
+    cursor.execute("SELECT clerk_user_id FROM users WHERE id = %s", (user_id,))
+    account = cursor.fetchone()
+    if not account:
+        raise ResourceNotFound("Account not found")
+    clerk_id = account["clerk_user_id"]
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"account:{clerk_id}",))
+    return clerk_id
+
+
+def _check_active_account_job(cursor, user_id: str, job_type: str, label: str) -> None:
+    cursor.execute(
+        """SELECT EXISTS (
+               SELECT 1 FROM jobs j JOIN sessions s ON s.id = j.session_id
+               WHERE s.user_id = %s AND j.type = %s
+                 AND j.status IN ('queued', 'running', 'retrying')
+           ) AS active""",
+        (user_id, job_type),
+    )
+    if cursor.fetchone()["active"]:
+        raise JobLimitExceeded(f"Only one active {label} job is allowed per account")
+
+
+def _check_generation_quota(cursor, clerk_id: str) -> None:
+    cursor.execute(
+        """SELECT
+               COUNT(*) FILTER (WHERE admitted_at > NOW() - INTERVAL '1 minute') AS minute,
+               COUNT(*) FILTER (WHERE NOT refunded AND admitted_at >=
+                   date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS day,
+               COUNT(*) FILTER (WHERE NOT refunded AND admitted_at >=
+                   date_trunc('month', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS month
+           FROM generation_admissions WHERE clerk_user_id = %s
+             AND admitted_at >= date_trunc('month', NOW() AT TIME ZONE 'UTC')
+                                AT TIME ZONE 'UTC' - INTERVAL '1 minute'""",
+        (clerk_id,),
+    )
+    counts = cursor.fetchone()
+    if counts["minute"] >= config.PUBLIC_GENERATION_JOBS_PER_MINUTE:
+        raise GenerationRateLimitExceeded(60)
+    if counts["day"] >= config.PUBLIC_GENERATION_JOBS_PER_DAY:
+        raise GenerationQuotaExceeded("Daily generation limit reached (2 jobs). Resets at midnight UTC.")
+    if counts["month"] >= config.PUBLIC_GENERATION_JOBS_PER_MONTH:
+        raise GenerationQuotaExceeded("Monthly generation limit reached (15 jobs). Resets on the first day at midnight UTC.")
+
+
+def _refund_generation(cursor, job_id: str) -> None:
+    cursor.execute("UPDATE generation_admissions SET refunded = TRUE WHERE job_id = %s", (job_id,))
+
+
 def create_document_with_job(
-    *, session_id: str, filename: str, media_type: str, size_bytes: int,
+    *, session_id: str, user_id: str | None = None, filename: str, media_type: str, size_bytes: int,
     sha256: str, source_storage_key: str, document_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     document_id = document_id or str(uuid.uuid4())
     job_id = str(uuid.uuid4())
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
+            if user_id is not None:
+                _lock_account(cursor, user_id)
+                _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion")
             cursor.execute(
                 """INSERT INTO documents (
-                       id, session_id, status, original_filename, media_type,
+                       id, session_id, user_id, status, original_filename, media_type,
                        size_bytes, sha256, source_storage_key
-                   ) VALUES (%s, %s, 'queued', %s, %s, %s, %s, %s)
+                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s)
                    RETURNING *""",
                 (
-                    document_id, session_id, filename, media_type, size_bytes,
+                    document_id, session_id, user_id, filename, media_type, size_bytes,
                     sha256, source_storage_key,
                 ),
             )
@@ -236,7 +297,7 @@ def create_document_with_job(
 
 
 def create_document_with_job_idempotent(
-    *, session_id: str, filename: str, media_type: str, size_bytes: int,
+    *, session_id: str, user_id: str | None = None, filename: str, media_type: str, size_bytes: int,
     sha256: str, source_storage_key: str, document_id: str,
     idempotency_key: str, request_hash: str,
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
@@ -247,6 +308,8 @@ def create_document_with_job_idempotent(
     )
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
+            if user_id is not None:
+                _lock_account(cursor, user_id)
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"{session_id}:{endpoint}:{idempotency_key}",),
@@ -280,14 +343,16 @@ def create_document_with_job_idempotent(
                 assert job is not None
                 return document, dict(job), True
 
+            if user_id is not None:
+                _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion")
             cursor.execute(
                 """INSERT INTO documents (
-                       id, session_id, status, original_filename, media_type,
+                       id, session_id, user_id, status, original_filename, media_type,
                        size_bytes, sha256, source_storage_key
-                   ) VALUES (%s, %s, 'queued', %s, %s, %s, %s, %s)
+                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s)
                    RETURNING *""",
                 (
-                    document_id, session_id, filename, media_type, size_bytes,
+                    document_id, session_id, user_id, filename, media_type, size_bytes,
                     sha256, source_storage_key,
                 ),
             )
@@ -328,7 +393,7 @@ def list_documents_for_session(
                               original_filename AS filename, size_bytes, stats,
                               error_code, error_message, created_at, updated_at
                        FROM documents
-                       WHERE session_id = %s AND status <> 'deleted'
+                       WHERE session_id = %s AND user_id IS NULL AND status <> 'deleted'
                        ORDER BY created_at DESC""",
                     (session_id,),
                 )
@@ -339,10 +404,7 @@ def list_documents_for_session(
                           updated_at
                    FROM documents d
                    WHERE d.status <> 'deleted' AND (
-                       d.session_id = %s OR EXISTS (
-                           SELECT 1 FROM sessions s
-                           WHERE s.id = d.session_id AND s.user_id = %s
-                       )
+                       (d.user_id IS NULL AND d.session_id = %s) OR d.user_id = %s
                    ) ORDER BY d.created_at DESC""",
                 (session_id, user_id),
             )
@@ -357,7 +419,7 @@ def get_document_for_session(
             if user_id is None:
                 cursor.execute(
                     """SELECT * FROM documents
-                       WHERE id = %s AND session_id = %s AND status <> 'deleted'""",
+                       WHERE id = %s AND session_id = %s AND user_id IS NULL AND status <> 'deleted'""",
                     (document_id, session_id),
                 )
                 row = cursor.fetchone()
@@ -367,10 +429,7 @@ def get_document_for_session(
             cursor.execute(
                 """SELECT d.* FROM documents d
                    WHERE d.id = %s AND d.status <> 'deleted' AND (
-                       d.session_id = %s OR EXISTS (
-                           SELECT 1 FROM sessions s
-                           WHERE s.id = d.session_id AND s.user_id = %s
-                       )
+                       (d.user_id IS NULL AND d.session_id = %s) OR d.user_id = %s
                    )""",
                 (document_id, session_id, user_id),
             )
@@ -394,6 +453,7 @@ def create_generation_job(
     user_id: str | None = None,
     idempotency_key: str | None = None, request_hash: str | None = None,
     benchmark: bool = False,
+    public: bool = False,
 ) -> dict[str, Any]:
     job_id = str(uuid.uuid4())
     exam_id = f"exam_{uuid.uuid4().hex[:12]}"
@@ -401,9 +461,32 @@ def create_generation_job(
     now = datetime.now(timezone.utc)
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
-            # Serialize limit decisions for this session across API replicas.
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (session_id,))
-            if idempotency_key:
+            clerk_id = None
+            if public:
+                if not user_id or benchmark:
+                    raise InvalidState("Public generation requires an authenticated account")
+                clerk_id = _lock_account(cursor, user_id)
+                if idempotency_key:
+                    cursor.execute(
+                        """SELECT a.request_hash, a.job_id, j.status, e.id AS exam_id
+                           FROM generation_admissions a
+                           LEFT JOIN jobs j ON j.id = a.job_id
+                           LEFT JOIN exams e ON e.job_id = j.id
+                           WHERE a.clerk_user_id = %s AND a.idempotency_key = %s""",
+                        (clerk_id, idempotency_key),
+                    )
+                    existing = cursor.fetchone()
+                    if existing is not None:
+                        if existing["request_hash"] != request_hash:
+                            raise IdempotencyConflict(
+                                "The idempotency key was already used with different generation data"
+                            )
+                        if existing["status"] is None:
+                            raise IdempotencyConflict("Original generation job is no longer available")
+                        return {**existing, "id": existing["job_id"], "_idempotency_reused": True}
+            else:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (session_id,))
+            if idempotency_key and not public:
                 cursor.execute(
                     """DELETE FROM idempotency_records
                        WHERE session_id = %s AND endpoint = 'create_exam_job'
@@ -430,51 +513,44 @@ def create_generation_job(
                     result = dict(existing)
                     result["_idempotency_reused"] = True
                     return result
-            if user_id is None:
-                cursor.execute(
-                    """SELECT status FROM documents
-                       WHERE id = %s AND session_id = %s AND status <> 'deleted'""",
-                    (document_id, session_id),
-                )
-            else:
-                cursor.execute(
-                    """SELECT d.status FROM documents d
-                       WHERE d.id = %s AND d.status <> 'deleted' AND (
-                           d.session_id = %s OR EXISTS (
-                               SELECT 1 FROM sessions owner_session
-                               WHERE owner_session.id = d.session_id
-                                 AND owner_session.user_id = %s
-                           )
-                       )""",
-                    (document_id, session_id, user_id),
-                )
+            cursor.execute(
+                """SELECT status FROM documents
+                   WHERE id = %s AND status <> 'deleted'
+                     AND (user_id = %s OR (user_id IS NULL AND session_id = %s))
+                   FOR UPDATE""",
+                (document_id, user_id, session_id),
+            )
             document = cursor.fetchone()
             if document is None:
                 raise ResourceNotFound("Document not found")
             if document["status"] != "ready":
                 raise InvalidState("Document is not ready for exam generation")
 
-            cursor.execute(
-                """SELECT COUNT(*) AS count FROM jobs
-                   WHERE session_id = %s AND type = 'exam_generation'
-                     AND status IN ('queued', 'running', 'retrying')""",
-                (session_id,),
-            )
-            if int(cursor.fetchone()["count"]) >= config.MAX_ACTIVE_GENERATION_JOBS_PER_SESSION:
-                raise JobLimitExceeded("Too many active generation jobs")
+            if public:
+                _check_active_account_job(cursor, user_id, "exam_generation", "generation")
+                _check_generation_quota(cursor, clerk_id)
+            else:
+                cursor.execute(
+                    """SELECT COUNT(*) AS count FROM jobs
+                       WHERE session_id = %s AND type = 'exam_generation'
+                         AND status IN ('queued', 'running', 'retrying')""",
+                    (session_id,),
+                )
+                if int(cursor.fetchone()["count"]) >= config.MAX_ACTIVE_GENERATION_JOBS_PER_SESSION:
+                    raise JobLimitExceeded("Too many active generation jobs")
 
-            cursor.execute(
-                """SELECT created_at FROM jobs
-                   WHERE session_id = %s AND type = 'exam_generation'
-                     AND created_at > CURRENT_TIMESTAMP - INTERVAL '1 minute'
-                   ORDER BY created_at ASC""",
-                (session_id,),
-            )
-            recent = cursor.fetchall()
-            if not benchmark and len(recent) >= config.GENERATION_REQUESTS_PER_MINUTE:
-                oldest = recent[0]["created_at"]
-                retry_after = int(max(1, 60 - (now - oldest).total_seconds()))
-                raise GenerationRateLimitExceeded(retry_after)
+                cursor.execute(
+                    """SELECT created_at FROM jobs
+                       WHERE session_id = %s AND type = 'exam_generation'
+                         AND created_at > CURRENT_TIMESTAMP - INTERVAL '1 minute'
+                       ORDER BY created_at ASC""",
+                    (session_id,),
+                )
+                recent = cursor.fetchall()
+                if not benchmark and len(recent) >= config.GENERATION_REQUESTS_PER_MINUTE:
+                    oldest = recent[0]["created_at"]
+                    retry_after = int(max(1, 60 - (now - oldest).total_seconds()))
+                    raise GenerationRateLimitExceeded(retry_after)
 
             cursor.execute(
                 """INSERT INTO jobs (
@@ -510,7 +586,14 @@ def create_generation_job(
                     }),
                 ),
             )
-            if idempotency_key:
+            if public:
+                cursor.execute(
+                    """INSERT INTO generation_admissions
+                           (job_id, clerk_user_id, idempotency_key, request_hash)
+                       VALUES (%s, %s, %s, %s)""",
+                    (job_id, clerk_id, idempotency_key, request_hash),
+                )
+            elif idempotency_key:
                 expires_at = datetime.now(timezone.utc) + timedelta(
                     seconds=config.IDEMPOTENCY_TTL_SECONDS
                 )
@@ -992,6 +1075,7 @@ def recover_stale_jobs(stale_after_seconds: int) -> list[dict[str, Any]]:
                            WHERE id = %s""",
                         (row["id"],),
                     )
+                    _refund_generation(cursor, row["id"])
                     if row["type"] == "document_ingestion":
                         cursor.execute(
                             """UPDATE documents d SET status = 'failed',
@@ -1159,8 +1243,8 @@ def fail_job(
                           updated_at = CURRENT_TIMESTAMP
                    WHERE id = %s
                      AND (
-                       (%s IS NULL AND status = 'queued')
-                       OR (%s IS NOT NULL AND status = 'running' AND claim_generation = %s)
+                       (%s::bigint IS NULL AND status = 'queued')
+                       OR (%s::bigint IS NOT NULL AND status = 'running' AND claim_generation = %s)
                      )
                    RETURNING type, document_id""",
                 (
@@ -1171,6 +1255,11 @@ def fail_job(
             failed = cursor.fetchone()
             if failed is None and claim_generation is not None:
                 raise StaleJobExecution(f"Job {job_id} is no longer owned by this execution")
+            if failed and error_code in {
+                "QUEUE_UNAVAILABLE", "CHECKPOINT_INCOMPATIBLE", "EXAM_NOT_FOUND",
+                "DOCUMENT_NOT_FOUND", "PROVIDER_UNAVAILABLE", "TIMEOUT",
+            }:
+                _refund_generation(cursor, job_id)
             if failed and failed[0] == "document_ingestion":
                 cursor.execute(
                     """UPDATE documents SET status = 'failed', error_code = %s,
@@ -1353,28 +1442,31 @@ def list_exams_for_user(user_id: str, limit: int = 100) -> list[dict[str, Any]]:
 def cleanup_document_candidates(
     *, abandoned_after_seconds: int, limit: int
 ) -> list[dict[str, Any]]:
-    """Return expired-session or abandoned documents without deleting exams."""
+    """Fence abandoned assets before deleting their document-local data."""
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                """SELECT d.id, d.session_id, d.source_storage_key,
-                          d.structure_storage_key, d.active_index_job_id,
-                          EXISTS(SELECT 1 FROM exams e WHERE e.document_id = d.id)
-                              AS has_exam
-                   FROM documents d
-                   JOIN sessions s ON s.id = d.session_id
-                   WHERE d.status <> 'deleted'
-                     AND (
-                         s.expires_at <= CURRENT_TIMESTAMP
-                         OR (
-                             d.status IN ('uploading', 'queued', 'processing', 'failed')
-                             AND d.updated_at < CURRENT_TIMESTAMP
-                                 - (%s * INTERVAL '1 second')
+                """WITH candidates AS (
+                       SELECT d.id FROM documents d
+                       LEFT JOIN sessions s ON s.id = d.session_id
+                       WHERE d.status <> 'deleted'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM jobs j WHERE j.document_id = d.id
+                             AND j.status IN ('queued', 'running', 'retrying')
                          )
-                     )
-                   ORDER BY d.updated_at
-                   FOR UPDATE OF d SKIP LOCKED
-                   LIMIT %s""",
+                         AND (
+                             (d.user_id IS NULL AND
+                              (s.id IS NULL OR s.expires_at <= CURRENT_TIMESTAMP))
+                             OR (d.status IN ('uploading', 'queued', 'processing', 'failed', 'cancelled')
+                                  AND d.updated_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 second'))
+                         )
+                       ORDER BY d.updated_at
+                       FOR UPDATE OF d SKIP LOCKED
+                       LIMIT %s
+                   )
+                   UPDATE documents d SET status = 'deleted', updated_at = CURRENT_TIMESTAMP
+                   FROM candidates c WHERE d.id = c.id
+                   RETURNING d.id, d.session_id, d.source_storage_key""",
                 (abandoned_after_seconds, limit),
             )
             rows = [dict(row) for row in cursor.fetchall()]
@@ -1405,13 +1497,21 @@ def cleanup_database_records(*, terminal_job_days: int) -> dict[str, int]:
             cursor.execute(
                 """DELETE FROM jobs j
                    WHERE j.status IN ('completed', 'failed', 'cancelled')
-                     AND j.finished_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')""",
+                     AND j.finished_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM documents d WHERE d.active_index_job_id = j.id
+                         AND d.status = 'ready'
+                     )""",
                 (terminal_job_days,),
             )
             jobs = cursor.rowcount
             cursor.execute(
                 """DELETE FROM sessions s
-                   WHERE s.expires_at <= CURRENT_TIMESTAMP"""
+                   WHERE s.expires_at <= CURRENT_TIMESTAMP
+                     AND NOT EXISTS (
+                         SELECT 1 FROM jobs j WHERE j.session_id = s.id
+                         AND j.status IN ('queued', 'running', 'retrying')
+                     )"""
             )
             sessions = cursor.rowcount
         conn.commit()

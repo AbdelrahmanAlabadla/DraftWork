@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from dotenv import load_dotenv
 
@@ -309,7 +309,17 @@ CLERK_AUTHORIZED_PARTIES: tuple[str, ...] = tuple(
 
 # Celery/Redis local job queue.  Azure Service Bus will replace this transport
 # at deployment time; application messages contain only a job id.
-CELERY_BROKER_URL: str = _env("CELERY_BROKER_URL", "redis://localhost:6379/0") or "redis://localhost:6379/0"
+def _redis_broker_url(url: str, password: str | None) -> str:
+    parsed = urlparse(url)
+    if password and parsed.scheme in {"redis", "rediss"} and parsed.username is None and parsed.password is None:
+        return parsed._replace(netloc=f":{quote(password, safe='')}@{parsed.netloc}").geturl()
+    return url
+
+
+CELERY_BROKER_URL: str = _redis_broker_url(
+    _env("CELERY_BROKER_URL", "redis://localhost:6379/0") or "redis://localhost:6379/0",
+    _env("REDIS_PASSWORD"),
+)
 CELERY_RESULT_BACKEND: str = _env("CELERY_RESULT_BACKEND", "redis://localhost:6379/1") or "redis://localhost:6379/1"
 CELERY_TASK_ALWAYS_EAGER: bool = _env_bool("CELERY_TASK_ALWAYS_EAGER", False)
 ENABLE_LEGACY_SYNC_API: bool = _env_bool("ENABLE_LEGACY_SYNC_API", False)
@@ -322,6 +332,13 @@ MAX_QUESTIONS_PER_GENERATION: int = max(
 MAX_MODELS_PER_GENERATION: int = max(
     1, min(4, int(_env("MAX_MODELS_PER_GENERATION", "4") or "4"))
 )
+PUBLIC_MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+PUBLIC_MAX_PDF_PAGES = 300
+PUBLIC_MAX_QUESTIONS_PER_MODEL = min(MAX_QUESTIONS_PER_GENERATION, 50)
+PUBLIC_MAX_QUESTIONS_PER_JOB = 100
+PUBLIC_GENERATION_JOBS_PER_MINUTE = 2
+PUBLIC_GENERATION_JOBS_PER_DAY = 2
+PUBLIC_GENERATION_JOBS_PER_MONTH = 15
 GENERATOR_TRUE_FALSE_MAX_TOKENS: int = max(
     512, int(_env("GENERATOR_TRUE_FALSE_MAX_TOKENS", "2048") or "2048")
 )
@@ -385,7 +402,7 @@ BENCHMARK_MAX_REPEATS: int = max(
 # Optional machine credential for the evaluation dashboard.  When configured, a
 # request carrying the matching X-Evaluation-Token header may read evaluation
 # analytics without a Clerk session.  Leave unset to require a signed-in user.
-EVALUATION_DASHBOARD_TOKEN: str | None = _env("EVALUATION_DASHBOARD_TOKEN")
+DASHBOARD_ADMIN_CLERK_USER_ID: str | None = _env("DASHBOARD_ADMIN_CLERK_USER_ID")
 PARSING_TIMEOUT_SECONDS: int = max(
     1, int(_env("PARSING_TIMEOUT_SECONDS", "120") or "120")
 )
@@ -444,7 +461,7 @@ CORS_ALLOW_HEADERS: tuple[str, ...] = tuple(
     for header in (
         _env(
             "CORS_ALLOW_HEADERS",
-            "Content-Type,Idempotency-Key,X-Request-ID,Authorization",
+            "Content-Type,Idempotency-Key,X-Request-ID,Authorization,X-AI-Disclosure",
         )
         or ""
     ).split(",")
@@ -490,8 +507,14 @@ def validate_runtime_config() -> None:
         problems.append("SESSION_COOKIE_NAME must use the __Host- prefix")
     if SESSION_COOKIE_SAMESITE == "none":
         problems.append("SameSite=None is disabled until explicit CSRF protection is configured")
-    if LLM_PROVIDER == "deepseek" and placeholder(DEEPSEEK_API_KEY):
-        problems.append("DEEPSEEK_API_KEY is required for the DeepSeek provider")
+    # Production question-type and review routes use both providers regardless of the default.
+    if placeholder(DEEPSEEK_API_KEY):
+        problems.append("DEEPSEEK_API_KEY is required for routed generation and Catalog compilation")
+    if placeholder(OPENAI_API_KEY):
+        problems.append("OPENAI_API_KEY is required for routed generation and review")
+    broker = urlparse(CELERY_BROKER_URL)
+    if broker.scheme not in {"redis", "rediss"} or placeholder(broker.password):
+        problems.append("CELERY_BROKER_URL requires Redis authentication in production. Set REDIS_PASSWORD or a broker URL with credentials")
     if placeholder(LLAMA_PARSE_API):
         problems.append("LLAMA_PARSE_API is required")
     if placeholder(METRICS_TOKEN) or len(METRICS_TOKEN or "") < 24:

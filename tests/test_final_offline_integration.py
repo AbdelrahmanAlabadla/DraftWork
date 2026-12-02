@@ -224,7 +224,7 @@ def _question(index: int, text: str) -> dict:
     }
 
 
-def test_twelve_mixed_revalidations_are_bounded_isolated_and_parallel(monkeypatch):
+def test_twelve_mixed_revalidations_are_bounded_isolated_and_parallel(monkeypatch, offline_routed_clients):
     scheduler.reset_scheduler_for_tests()
     monkeypatch.setattr(scheduler.config, "LLM_JOB_CONCURRENCY_LIMIT", 10)
     lock = threading.Lock()

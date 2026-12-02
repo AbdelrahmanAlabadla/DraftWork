@@ -12,6 +12,13 @@ from app.api.routes import GenerateRequest
 client = TestClient(app)
 
 
+def test_missing_frontend_page_returns_branded_404():
+    response = client.get("/foru.html")
+    assert response.status_code == 404
+    assert "Page not found" in response.text
+    assert 'href="/" data-i18n="account.back"' in response.text
+
+
 def test_legacy_generate_endpoint_is_retired():
     response = client.post(
         "/generate",

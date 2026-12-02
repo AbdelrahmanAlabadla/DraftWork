@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,9 +18,56 @@ from app.api.main import app
 from app.api.routes import GenerateRequest
 from app.file_storage.local import LocalFileStorage
 from app.jobs.tasks import generate_exam, ingest_document
+from tests.auth_fakes import stub_signed_in
+
+
+def test_production_requires_both_routed_providers_and_redis_auth(monkeypatch):
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    monkeypatch.setattr(config, "LLM_PROVIDER", "local")
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "replace_at_deployment")
+    monkeypatch.setattr(config, "OPENAI_API_KEY", None)
+    monkeypatch.setattr(config, "CELERY_BROKER_URL", "redis://redis:6379/0")
+    with pytest.raises(RuntimeError) as error:
+        config.validate_runtime_config()
+    assert "DEEPSEEK_API_KEY" in str(error.value)
+    assert "OPENAI_API_KEY" in str(error.value)
+    assert "requires Redis authentication" in str(error.value)
+    assert "replace_at_deployment" not in str(error.value)
+
+
+def test_redis_broker_password_encoding_and_external_url_precedence():
+    local = "redis://redis:6379/0"
+    assert config._redis_broker_url(local, None) == local
+    assert config._redis_broker_url(local, "a:b@c #") == "redis://:a%3Ab%40c%20%23@redis:6379/0"
+    external = "rediss://service:credential@redis:6380/0"
+    assert config._redis_broker_url(external, "other") == external
+
+
+def test_celery_uses_authenticated_read_and_write_connections():
+    result = subprocess.run(
+        [
+            sys.executable, "-c",
+            "from app.jobs.celery_app import celery_app; "
+            "assert celery_app.connection_for_read().password == 'test-only'; "
+            "assert celery_app.connection_for_write().password == 'test-only'",
+        ],
+        env={
+            **os.environ,
+            "APP_ENV": "test",
+            "CELERY_BROKER_URL": "redis://redis:6379/0",
+            "CELERY_BROKER_READ_URL": "",
+            "CELERY_BROKER_WRITE_URL": "",
+            "REDIS_PASSWORD": "test-only",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _session_fakes(monkeypatch):
+    stub_signed_in(monkeypatch)
     session = {"id": "11111111-1111-4111-8111-111111111111"}
     monkeypatch.setattr(
         "app.api.session_middleware.repositories.resolve_session",
@@ -87,7 +137,7 @@ def test_generation_limits_match_agreed_configuration():
             )
         )
     assert exc.value.status_code == 400
-    assert "150" in str(exc.value.detail)
+    assert "50" in str(exc.value.detail)
     assert config.MAX_MODELS_PER_GENERATION == 4
     assert config.MAX_ACTIVE_GENERATION_JOBS_PER_SESSION == 2
     assert config.GENERATION_REQUESTS_PER_MINUTE == 2
@@ -127,7 +177,7 @@ def test_cancel_job_is_owned_persisted_and_terminated(monkeypatch):
     monkeypatch.setattr(
         repositories,
         "get_job_for_session",
-        lambda requested, session_id: {"id": requested},
+        lambda requested, session_id, user_id=None: {"id": requested},
     )
     monkeypatch.setattr(
         repositories,

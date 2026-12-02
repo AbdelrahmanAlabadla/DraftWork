@@ -1,40 +1,21 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sign in · DraftWork</title>
   <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/legal.css">
 </head>
 <body class="auth-body" data-auth-page="signin">
-  <main class="auth-shell">
-    <section class="auth-intro" aria-labelledby="authIntroTitle">
-      <a class="auth-brand" href="/">Draft<span>Work</span></a>
-      <div>
-        <p class="auth-kicker">Your exam workspace</p>
-        <h1 id="authIntroTitle">Return to every exam you create.</h1>
-        <p class="auth-intro-copy">Sign in to open saved exams on any device while keeping DraftWork's anonymous workflow available.</p>
-        <ul class="auth-benefits">
-          <li>Keep generated exams in your account</li>
-          <li>Continue from another device</li>
-          <li>Export PDF and DOCX again at any time</li>
-        </ul>
-      </div>
-      <a class="auth-guest-link" href="/">Continue without an account →</a>
-    </section>
+  <main class="legal-page">
+    <header class="header legal-header"><a class="auth-brand" href="/">Draft<span>Work</span></a></header>
     <section class="auth-panel" aria-labelledby="authPanelTitle">
-      <a class="auth-back" href="/">← Back to DraftWork</a>
-      <div class="auth-panel-heading">
-        <p class="auth-kicker">Welcome back</p>
-        <h2 id="authPanelTitle">Sign in to DraftWork</h2>
-        <p>Continue with Google or use your email and password.</p>
-      </div>
-      <div id="authLoading" class="auth-loading" role="status">
-        <span class="auth-loading-dot"></span> Loading secure sign-in…
-      </div>
+      <h1 id="authPanelTitle" data-i18n="account.signin_title">Sign in to DraftWork</h1>
+      <p id="authLoading" class="auth-loading" role="status" data-i18n="account.loading">Loading secure account access…</p>
       <div id="clerkAuth" class="clerk-auth-mount" aria-live="polite"></div>
-      <p class="auth-switch">New to DraftWork? <a href="/sign-up.html">Create an account</a></p>
     </section>
+    <footer><nav class="legal-links" aria-label="Legal" data-i18n-aria="legal.navigation"><a href="/terms.html" data-i18n="legal.terms">Terms and Conditions</a><a href="/privacy.html" data-i18n="legal.privacy">Privacy Policy</a><a href="/cookies.html" data-i18n="legal.cookies">Cookie Policy</a></nav></footer>
   </main>
   <script type="module" src="/js/auth-page.js"></script>
 </body>

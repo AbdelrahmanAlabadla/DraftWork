@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.api import exam_store
 from app.api.main import app
 from app.exports.common import document_export_filenames
+from tests.auth_fakes import stub_signed_in
 
 
 client = TestClient(app)
@@ -32,7 +33,11 @@ def _model(number: int) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def _clear_exam_store():
+def _clear_exam_store(monkeypatch):
+    stub_signed_in(monkeypatch)
+    session = {"id": "session-test", "user_id": "user-test"}
+    monkeypatch.setattr("app.api.session_middleware.repositories.create_session", lambda _token: session)
+    monkeypatch.setattr("app.api.session_middleware.repositories.resolve_session", lambda _token: session)
     exam_store.clear()
     yield
     exam_store.clear()

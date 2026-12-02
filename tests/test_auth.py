@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import jwt
+import pytest
 from clerk_backend_api.security.types import AuthStatus
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from app.api.main import app
 from app.api.session_middleware import _needs_session
@@ -32,6 +38,7 @@ def test_clerk_identity_uses_verified_subject(monkeypatch):
             )
 
     monkeypatch.setattr(clerk_auth, "Clerk", lambda **kwargs: FakeClient())
+    monkeypatch.setattr(clerk_auth.config, "CLERK_PUBLISHABLE_KEY", "offline-example")
     monkeypatch.setattr(clerk_auth.config, "CLERK_SECRET_KEY", "server-secret")
     request = SimpleNamespace(headers={"Authorization": "Bearer token"})
     identity = asyncio.run(clerk_auth.authenticate(request))
@@ -44,9 +51,51 @@ def test_missing_bearer_token_remains_anonymous():
     assert asyncio.run(clerk_auth.authenticate(request)) is None
 
 
-def test_global_eval_dashboard_does_not_participate_in_user_sessions():
-    assert not _needs_session("/api/v1/eval-summary")
-    assert not _needs_session("/api/v1/api/eval-summary")
+def test_clerk_sdk_verifies_signed_session_offline(monkeypatch):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_pem = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    monkeypatch.setattr(clerk_auth.config, "CLERK_JWT_KEY", public_pem)
+    monkeypatch.setattr(clerk_auth.config, "CLERK_PUBLISHABLE_KEY", "offline-example")
+    monkeypatch.setattr(clerk_auth.config, "CLERK_SECRET_KEY", "offline-example")
+    monkeypatch.setattr(clerk_auth.config, "CLERK_AUTHORIZED_PARTIES", ("https://exam.example.test",))
+    now = int(time.time())
+
+    def request_for(authorized_party, *, cookie=False):
+        token = jwt.encode(
+            {
+                "sub": "user_offline",
+                "iat": now,
+                "nbf": now - 1,
+                "exp": now + 60,
+                "azp": authorized_party,
+            },
+            key,
+            algorithm="RS256",
+        )
+        return Request({
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [
+                (b"cookie", f"__session={token}".encode("ascii")) if cookie
+                else (b"authorization", f"Bearer {token}".encode("ascii")),
+            ],
+        })
+
+    identity = asyncio.run(clerk_auth.authenticate(request_for("https://exam.example.test")))
+    assert identity is not None and identity.clerk_user_id == "user_offline"
+    cookie_request = request_for("https://exam.example.test", cookie=True)
+    assert asyncio.run(clerk_auth.authenticate(cookie_request)) is None
+    assert asyncio.run(clerk_auth.authenticate(cookie_request, allow_cookie=True)) == identity
+    with pytest.raises(ValueError):
+        asyncio.run(clerk_auth.authenticate(request_for("https://other.example.test")))
+
+
+def test_global_eval_dashboard_uses_authenticated_account_sessions():
+    assert _needs_session("/api/v1/eval-summary")
+    assert _needs_session("/api/v1/api/eval-summary")
     assert _needs_session("/api/v1/documents")
 
 
@@ -62,9 +111,9 @@ def test_auth_pages_and_account_controls_are_present():
     sign_in = open("FrontEnd/sign-in.html", encoding="utf-8").read()
     sign_up = open("FrontEnd/sign-up.html", encoding="utf-8").read()
     home = open("FrontEnd/index.html", encoding="utf-8").read()
-    assert "Continue with Google" in sign_in
-    assert "email and password" in sign_in
-    assert "Use Google" in sign_up
+    assert "Sign in to DraftWork" in sign_in
+    assert "Create your DraftWork account" in sign_up
+    assert 'class="auth-switch"' not in sign_in + sign_up
     assert 'id="clerkAuth"' in sign_in and 'id="clerkAuth"' in sign_up
     assert 'id="clerkUserButton"' in home
     assert 'id="authSignedOut" hidden' in home
@@ -75,7 +124,7 @@ def test_auth_pages_and_account_controls_are_present():
     assert 'id="myExamsList"' in home
     auth_js = open("FrontEnd/js/auth.js", encoding="utf-8").read()
     assert 'label: "manageAccount"' in auth_js
-    assert 'label: "My Exams"' in auth_js
+    assert 'label: t("account.my_exams")' in auth_js
     assert 'CustomEvent("draftwork:open-my-exams")' in auth_js
     assert 'label: "signOut"' in auth_js
     dialog_js = open("FrontEnd/js/my-exams-dialog.js", encoding="utf-8").read()

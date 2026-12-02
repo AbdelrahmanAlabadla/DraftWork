@@ -20,9 +20,11 @@ from app.file_validation import validate_pdf
 from app.jobs import tasks as task_module
 from app.offline.parser import ParserError
 from app.offline.pipeline import PipelineError
+from tests.auth_fakes import stub_signed_in
 
 
 def _session_fakes(monkeypatch):
+    stub_signed_in(monkeypatch)
     session = {"id": "11111111-1111-4111-8111-111111111111"}
     monkeypatch.setattr(
         "app.api.session_middleware.repositories.resolve_session",
@@ -116,7 +118,7 @@ def test_cleanup_removes_assets_but_does_not_delete_saved_exam(monkeypatch):
         "cleanup_document_candidates",
         lambda **kwargs: [{
             "id": "d1", "session_id": "s1", "has_exam": True,
-            "source_storage_key": "source", "structure_storage_key": "structure",
+            "source_storage_key": "sessions/s1/documents/d1/source.pdf", "structure_storage_key": "structure",
             "active_index_job_id": "j1",
         }],
     )
@@ -134,7 +136,7 @@ def test_cleanup_removes_assets_but_does_not_delete_saved_exam(monkeypatch):
     result = cleanup.run_cleanup()
 
     assert result["documents"] == 1
-    assert ("mark", "d1") in calls
+    assert ("storage", "sessions/s1/documents/d1") in calls
     assert all(kind != "exam" for kind, _ in calls)
 
 
@@ -190,7 +192,7 @@ def test_generation_idempotency_reuses_job_and_validates_selection(monkeypatch):
     monkeypatch.setattr(
         repositories,
         "get_document_for_session",
-        lambda document_id, session_id: {
+        lambda document_id, session_id, user_id=None: {
             "id": document_id,
             "status": "ready",
             "structure_storage_key": "structure.json",
@@ -219,7 +221,7 @@ def test_generation_idempotency_reuses_job_and_validates_selection(monkeypatch):
 
     assert response.status_code == 202
     assert captured["idempotency_key"] == "generation-operation-123"
-    assert captured["user_id"] is None
+    assert captured["user_id"] == "user-test"
     assert len(captured["request_hash"]) == 64
 
 
@@ -273,12 +275,14 @@ def test_parser_schema_failure_persists_a_specific_safe_reason():
 
 @pytest.mark.skipif(not supports_deadlines(), reason="SIGALRM deadline requires Linux main thread")
 def test_generation_deadline_interrupts_running_task(monkeypatch):
+    job_id = "22222222-2222-4222-8222-222222222222"
     job = {
         "document_id": "document-1",
         "session_id": "session-1",
         "claim_generation": 1,
         "checkpoint_revision": 0,
         "request_data": {
+            "exam_id": "exam_deadline_test",
             "tasks": [["mcq", 1]],
             "num_models": 1,
             "child_ids": ["child-1"],
@@ -299,17 +303,18 @@ def test_generation_deadline_interrupts_running_task(monkeypatch):
         "fail_job",
         lambda job_id, code, message, **_kwargs: failures.append((job_id, code, message)),
     )
+    monkeypatch.setattr(task_module, "_record_terminal_evaluation", lambda *_a, **_k: None)
     monkeypatch.setattr(task_module, "_heartbeat", lambda *_: nullcontext())
     monkeypatch.setattr(task_module, "generate_exams", lambda *args, **kwargs: time.sleep(2))
 
     started = time.monotonic()
     with pytest.raises(DeadlineExceeded):
-        task_module.generate_exam.run("generation-job-1")
+        task_module.generate_exam.run(job_id)
 
     assert time.monotonic() - started < 0.5
     assert failures == [
         (
-            "generation-job-1",
+            job_id,
             "TIMEOUT",
             "Generation exceeded its configured time limit",
         )

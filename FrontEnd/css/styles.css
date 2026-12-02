@@ -1845,19 +1845,36 @@ html[dir="rtl"] .toggle.on::after {
   text-underline-offset: 3px;
 }
 .clerk-auth-mount .cl-formFieldInput {
-  color: #fff !important;
-  caret-color: #fff;
+  color-scheme: dark;
+  background-color: #23272b !important;
+  border-color: #747d88;
+  color: #f3f4f6 !important;
+  caret-color: #f3f4f6;
+}
+.clerk-auth-mount .cl-formFieldInput::placeholder {
+  color: #aeb6c0;
+}
+.clerk-auth-mount .cl-formFieldInput:autofill {
+  box-shadow: 0 0 0 100px #23272b inset !important;
+  -webkit-text-fill-color: #f3f4f6;
+}
+body[data-auth-page] .cl-lastAuthenticationStrategyBadge {
+  background-color: #423022 !important;
+  color: #ffe0c5 !important;
 }
 .clerk-auth-mount .cl-formFieldInputShowPasswordButton {
   color: #fff !important;
 }
-.clerk-auth-mount .cl-socialButtonsBlockButton {
-  background: #fff !important;
-  border-color: #fff !important;
-  color: #151719 !important;
+body[data-auth-page] .cl-socialButtonsBlockButton {
+  background: #282c31 !important;
+  border: 1px solid #4a5058 !important;
+  color: var(--text) !important;
 }
-.clerk-auth-mount .cl-socialButtonsBlockButtonText {
-  color: #151719 !important;
+body[data-auth-page] .cl-socialButtonsBlockButton:hover {
+  background: #31363c !important;
+}
+body[data-auth-page] .cl-socialButtonsBlockButtonText {
+  color: var(--text) !important;
   font-weight: 600;
 }
 .auth-error {
@@ -1983,20 +2000,6 @@ html[dir="rtl"] .toggle.on::after {
   white-space: pre-line;
 }
 
-.usage-dashboard {
-  margin-bottom: 16px;
-  padding: 14px 16px;
-  overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface2);
-}
-.usage-dashboard h4 { margin-bottom: 6px; }
-.usage-dashboard-total { margin-bottom: 12px; color: var(--muted); font-size: 13px; }
-.usage-dashboard-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.usage-dashboard-table th,
-.usage-dashboard-table td { padding: 7px 9px; border-bottom: 1px solid var(--border); text-align: start; white-space: nowrap; }
-.usage-dashboard-table thead th { color: var(--muted); font-weight: 600; }
 .model-recovery-progress { display: grid; gap: 6px; margin-top: 12px; }
 .model-recovery-row { padding: 7px 10px; border-inline-start: 3px solid var(--accent); background: rgba(255,255,255,0.04); font-size: 13px; }
 
@@ -2050,6 +2053,14 @@ html[dir="rtl"] .export-btn {
   font-size: 10.5pt;
   line-height: 1.5;
   box-sizing: border-box;
+}
+@media screen {
+  #examOutput .exam-paper {
+    max-width: 100%;
+    margin-inline: auto;
+    padding-inline: clamp(1rem, 5vw, 16mm);
+  }
+
 }
 .exam-paper[dir="rtl"] {
   font-family: "Amiri", "Noto Naskh Arabic", "Segoe UI", Arial, sans-serif;

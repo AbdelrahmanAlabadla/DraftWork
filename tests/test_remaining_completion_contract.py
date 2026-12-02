@@ -1,13 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
-
-import pytest
 
 from app.api import repositories
 from app.logging_conf import set_job_context, set_llm_attribution
@@ -221,42 +215,8 @@ def test_request_attempt_persistence_carries_exam_slot_and_is_idempotent(monkeyp
     }
 
 
-NODE = shutil.which("node")
-
-
-@pytest.mark.skipif(NODE is None, reason="node not available")
-def test_usage_dashboard_displays_persisted_totals_and_unknown(tmp_path):
-    source = (Path(__file__).parents[1] / "FrontEnd/js/usage-dashboard.js").read_text(encoding="utf-8")
-    source = source.replace('import { getJSON } from "./api.js";\n', "const getJSON = async () => ({});\n")
-    source = source.replace(
-        'import { t, uiLang } from "./i18n.js";\n',
-        "const uiLang=()=>\"en\"; const t=(k,v={})=>k+JSON.stringify(v);\n",
-    )
-    module = tmp_path / "usage-dashboard.mjs"
-    module.write_text(source, encoding="utf-8")
-    script = r'''
-class Element {
-  constructor(tag='div') { this.tag=tag; this.children=[]; this.hidden=true; this.textContent=''; this.className=''; }
-  appendChild(value) { this.children.push(value); return value; }
-  append(...values) { this.children.push(...values); }
-  replaceChildren(...values) { this.children=values; }
-}
-const root = new Element();
-globalThis.document = {getElementById: () => root, createElement: (tag) => new Element(tag)};
-const module = await import(process.env.MODULE_URL);
-module.renderUsageDashboard({stage_wall_time_ms: 100,
- totals:{calls:2,input_tokens:null,output_tokens:5,reasoning_tokens:1,estimated_cost_usd:0.1,latency_ms:50},
- agents:[{agent:'validator',calls:2,input_tokens:null,output_tokens:5,reasoning_tokens:1,estimated_cost_usd:0.1,latency_ms:50}]});
-const texts=[]; const walk=(node)=>{texts.push(node.textContent); (node.children||[]).forEach(walk)}; walk(root);
-console.log(JSON.stringify({hidden:root.hidden,texts}));
-'''
-    result = subprocess.run(
-        [NODE, "--input-type=module", "-e", script], capture_output=True,
-        text=True, encoding="utf-8", timeout=30,
-        env={**os.environ, "MODULE_URL": module.resolve().as_uri()},
-    )
-    assert result.returncode == 0, result.stderr
-    rendered = json.loads(result.stdout)
-    assert rendered["hidden"] is False
-    assert any("usage.unknown" in value for value in rendered["texts"])
-    assert any("$0.100000" in value for value in rendered["texts"])
+def test_exam_preview_has_no_provider_usage_panel():
+    frontend = Path(__file__).parents[1] / "FrontEnd"
+    assert "examUsageDashboard" not in (frontend / "index.html").read_text(encoding="utf-8")
+    for module in ("main.js", "my-exams-dialog.js"):
+        assert "loadUsageDashboard" not in (frontend / "js" / module).read_text(encoding="utf-8")

@@ -1563,7 +1563,7 @@ def overview_summary(
 def _averages(llm: dict[str, Any], denominator: int | None) -> dict[str, Any]:
     if not denominator:
         return {
-            "denominator": None,
+            "denominator": denominator,
             "cost_usd": None,
             "input_tokens": None,
             "output_tokens": None,

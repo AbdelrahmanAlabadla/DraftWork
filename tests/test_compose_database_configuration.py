@@ -1,12 +1,9 @@
 from pathlib import Path
 
 
-def test_api_worker_and_migration_use_one_explicit_container_database_url():
+def test_api_worker_and_migration_support_host_override_and_production_default():
     compose = (Path(__file__).parents[1] / "compose.yaml").read_text(encoding="utf-8")
-    canonical = (
-        "DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in .env "
-        "to the canonical PostgreSQL instance}"
-    )
+    canonical = "DATABASE_URL: ${DOCKER_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL or DOCKER_DATABASE_URL}}"
     assert compose.count(canonical) == 3
     assert "DATABASE_URL: postgresql://" not in compose
 

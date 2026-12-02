@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import pytest
+
 import json
 from copy import deepcopy
 
 from app.online import assessment_catalog, difficulty_adjustment
 from app.online.multi_validator import ProtectedQuestion, _compatibility_verdict, _payload_for
 from app.online.planner import validate_plans
+
+
+pytestmark = pytest.mark.usefixtures("offline_routed_clients")
 
 
 def _task(native: str = "medium", **overrides) -> dict:

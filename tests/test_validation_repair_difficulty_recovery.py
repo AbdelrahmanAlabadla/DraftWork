@@ -16,7 +16,7 @@ def _certificate(tuple_text: str) -> dict:
     }
 
 
-def test_targeted_difficulty_adjustment_changes_only_requested_slot(monkeypatch):
+def test_targeted_difficulty_adjustment_changes_only_requested_slot(monkeypatch, offline_routed_clients):
     plans = [{
         "model_number": 1,
         "items": {"equation": [

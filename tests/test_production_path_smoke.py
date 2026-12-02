@@ -65,7 +65,7 @@ def test_facade_resolves_to_production_orchestration_modules():
     } <= nodes
 
 
-def test_two_model_production_recovery_assembly_and_export(monkeypatch):
+def test_two_model_production_recovery_assembly_and_export(monkeypatch, offline_routed_clients):
     """46-question two-model path with real validators/recovery/assembly."""
     from tests.test_full_pipeline_mock import _question, _task
     from app.online import assessment_catalog, lifecycle

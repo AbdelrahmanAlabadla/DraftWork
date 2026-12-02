@@ -1,5 +1,25 @@
 # Pre-Deployment Smoke Gate
 
+## Environment and internal services
+
+Use `.env.production.example` as the template for an untracked `.env.production`.
+Inject provider, database, Redis and application secrets through the deployment
+platform. Run Compose with `--env-file .env.production` so it uses the
+production settings for interpolation and for the API, worker and migrations.
+Use `DATABASE_URL` for the application's normal database connection.
+`DOCKER_DATABASE_URL` is an optional Compose override for deployments where
+containers need a different hostname. The PostgreSQL endpoint must be reachable
+from the containers, and production requires TLS for remote PostgreSQL.
+Retain `127.0.0.1` in both `ALLOWED_HOSTS` and `FORWARDED_ALLOW_IPS` for the
+container readiness probe. Append only the actual ingress proxy addresses to
+`FORWARDED_ALLOW_IPS`.
+
+Set the same high-entropy `REDIS_PASSWORD` for Redis, the API and the worker.
+The default Compose stack keeps Redis on the project network. Use that network
+only for trusted services. For local tools that run outside Docker, add
+`-f compose.yaml -f compose.local.yaml` to the Compose command to publish Redis
+on your machine's loopback interface.
+
 ## Protected command
 
 ```bash

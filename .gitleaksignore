@@ -1,0 +1,9 @@
+# Historical Catalog cache and document identifiers, which do not grant access.
+ddc883d26d712a67db56a68412c4a00035914141:reports/exam_73e4132e_runtime_report.md:generic-api-key:101
+d576ab2216973df224a2fa949d0c23dd006d1e2d:LIVE_V13_PAID_EXAM_AUDIT.md:generic-api-key:12
+ff19da7522f312943a98af6ea8503eb39ecb41a2:tests/test_graph_pipeline_integration.py:generic-api-key:273
+e96091eb5d3ceb12f79746d3d951821dbf8427ed:scripts/run_catalog_model_comparison.py:generic-api-key:52
+# Request idempotency test fixture.
+fa5ac74cf881e8fcd674c5bf2ff8f52bedc921b7:tests/test_hardening.py:generic-api-key:209
+# Empty LMS_API_KEY followed by an unrelated configuration field.
+d33fb67d0e91893d71394e10d6581ac0953a5807:README.md:generic-api-key:297

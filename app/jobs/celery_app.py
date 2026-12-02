@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import os
+import re
+
 from celery import Celery
 from celery.signals import worker_ready
 
 from app import config
+
+config.validate_runtime_config()
+SMOKE_ONLY = os.environ.get("DEPLOYMENT_SMOKE_ONLY") == "1"
 
 
 celery_app = Celery(
@@ -13,10 +19,14 @@ celery_app = Celery(
     # result backend also avoids serializing the SystemExit raised by a hard
     # task revocation.
     backend=None,
-    include=["app.jobs.tasks"],
+    include=[] if SMOKE_ONLY else ["app.jobs.tasks"],
 )
 
 celery_app.conf.update(
+    # Celery gives CELERY_BROKER_URL from the environment precedence over the
+    # constructor value. Use the resolved URL for both directions.
+    broker_read_url=config.CELERY_BROKER_URL,
+    broker_write_url=config.CELERY_BROKER_URL,
     result_backend=None,
     task_always_eager=config.CELERY_TASK_ALWAYS_EAGER,
     task_eager_propagates=True,
@@ -51,6 +61,16 @@ celery_app.conf.update(
 @worker_ready.connect(weak=False)
 def schedule_embedding_warmup(sender=None, **_kwargs) -> None:
     """Queue CUDA warmup only after the worker can accept normal tasks."""
-    if config.CELERY_TASK_ALWAYS_EAGER:
+    if SMOKE_ONLY or config.CELERY_TASK_ALWAYS_EAGER:
         return
     celery_app.send_task("genexam.warmup_embeddings")
+
+
+@celery_app.task(name="genexam.deployment_smoke")
+def deployment_smoke(nonce: str) -> None:
+    from redis import Redis
+
+    if re.fullmatch(r"[0-9a-f]{32}", nonce):
+        Redis.from_url(config.CELERY_BROKER_URL).set(
+            f"deployment-smoke:{nonce}", nonce, ex=120
+        )

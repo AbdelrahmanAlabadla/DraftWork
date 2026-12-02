@@ -8,12 +8,14 @@ import {
   hideSectionsError,
 } from "./topics.js";
 import { authHeaders } from "./auth.js";
+import { accountConfirmations, askConfirmation, saveConfirmation } from "./account-confirmations.js";
 import { localizedError, stageLabel, t } from "./i18n.js";
 
 let uploadController = null;
 let uploadOperation = null;
 let cancellationRequested = false;
 let documentRequestVersion = 0;
+let uploadGateBusy = false;
 const RESTORED_DOCUMENT_KEY = "draftwork:current-document";
 
 function clearUploadUi(fileInput) {
@@ -51,7 +53,18 @@ function setUploadStage(stage, type = "loading") {
 export function initUpload() {
   const zone = document.getElementById("uploadZone");
   const fileInput = document.getElementById("fileInput");
-  zone.addEventListener("click", () => fileInput.click());
+  zone.addEventListener("click", (event) => {
+    if (event.target !== fileInput) fileInput.click();
+  });
+  zone.addEventListener("keydown", (event) => {
+    if (event.target !== zone || !["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    fileInput.click();
+  });
+  if (window.location.hash === "#uploadZone") {
+    zone.focus();
+    setUploadStatus("info", t("account.reselect"));
+  }
   zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("drag"); });
   zone.addEventListener("dragleave", () => zone.classList.remove("drag"));
   zone.addEventListener("drop", (e) => {
@@ -59,7 +72,9 @@ export function initUpload() {
     if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
   });
   fileInput.addEventListener("change", () => {
-    if (fileInput.files[0]) handleFile(fileInput.files[0]);
+    const file = fileInput.files[0];
+    fileInput.value = "";
+    if (file) handleFile(file);
   });
   document.addEventListener("draftwork:language-changed", () => {
     const stage = document.getElementById("uploadStatus").dataset.stage;
@@ -121,15 +136,35 @@ async function restoreUploadedDocument() {
   }
 }
 
-function handleFile(file) {
+async function handleFile(file) {
+  if (uploadGateBusy || uploadController) return;
   const ext = file.name.split(".").pop().toLowerCase();
   if (ext !== "pdf") {
     setUploadStatus("error", t("status.unsupported_pdf"));
     return;
   }
-  document.getElementById("fileName").textContent = file.name;
-  document.getElementById("filePill").classList.add("show");
-  uploadFile(file);
+  if (file.size > 100 * 1024 * 1024) {
+    setUploadStatus("error", document.documentElement.lang === "ar"
+      ? "\u0627\u0644\u062d\u062f \u0627\u0644\u0623\u0642\u0635\u0649 \u0644\u062d\u062c\u0645 \u0645\u0644\u0641 PDF \u0647\u0648 \u0661\u0660\u0660 \u0645\u064a\u0628\u064a \u0628\u0627\u064a\u062a."
+      : "The maximum PDF size is 100 MiB.");
+    return;
+  }
+  uploadGateBusy = true;
+  try {
+    const confirmations = await accountConfirmations("/#uploadZone");
+    if (!confirmations) return;
+    if (!confirmations.copyright_confirmed) {
+      if (!(await askConfirmation("copyright"))) return;
+      await saveConfirmation({ kind: "copyright", version: confirmations.copyright_version });
+    }
+    document.getElementById("fileName").textContent = file.name;
+    document.getElementById("filePill").classList.add("show");
+    await uploadFile(file);
+  } catch (_) {
+    setUploadStatus("error", t("account.unavailable"));
+  } finally {
+    uploadGateBusy = false;
+  }
 }
 
 async function uploadFile(file) {

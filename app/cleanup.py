@@ -52,16 +52,13 @@ def run_cleanup() -> dict[str, Any]:
         chunk_store = ChunkStore()
         for document in candidates:
             document_id = str(document["id"])
-            session_id = str(document["session_id"])
             chunk_store.delete_document(document_id)
             stats["postgres_chunk_documents"] += 1
-            stats["storage_objects"] += storage.delete_tree(
-                f"sessions/{session_id}/documents/{document_id}"
-            )
+            source_key = str(document["source_storage_key"])
+            parts = source_key.split("/")
+            if len(parts) == 5 and parts[0] == "sessions" and parts[2:4] == ["documents", document_id]:
+                stats["storage_objects"] += storage.delete_tree("/".join(parts[:-1]))
             stats["storage_objects"] += _delete_pipeline_artifacts(document_id)
-            # Exam JSON remains in PostgreSQL. Only its regenerable exports are
-            # stored under the session prefix and handled by the expiry pass.
-            repositories.mark_document_assets_deleted(document_id)
             stats["documents"] += 1
 
         cutoff = datetime.now(timezone.utc) - timedelta(
@@ -70,20 +67,8 @@ def run_cleanup() -> dict[str, Any]:
         stats["temporary_exports"] = storage.delete_older_than(
             "sessions", cutoff, path_component="exports"
         )
-        for session_id in repositories.expired_session_ids(
-            limit=config.CLEANUP_BATCH_SIZE
-        ):
-            stats["storage_objects"] += storage.delete_tree(
-                f"sessions/{session_id}"
-            )
-        valid_scopes = repositories.active_document_scopes()
-        for prefix in storage.list_prefixes("sessions", levels=3):
-            parts = prefix.split("/")
-            if len(parts) == 4 and parts[2] == "documents":
-                scope = (parts[1], parts[3])
-                if scope not in valid_scopes:
-                    stats["storage_objects"] += storage.delete_tree(prefix)
-                    stats["orphan_storage_prefixes"] += 1
+        # Session prefixes can contain durable sources. Shared content-addressed
+        # caches are also outside the scope of session cleanup.
         stats.update(
             repositories.cleanup_database_records(
                 terminal_job_days=config.TERMINAL_JOB_RETENTION_DAYS

@@ -7,16 +7,16 @@ from fastapi.testclient import TestClient
 
 from app import config
 from app.api import benchmarks, evaluation_store, session_middleware
-from app.api.evaluation_routes import require_evaluation_access
 from app.api.main import app
 from app.api.session_middleware import require_session_id, require_user_id, _needs_session
+from tests.auth_fakes import stub_signed_in
 
 client = TestClient(app)
 ROOT = Path(__file__).parents[1] / "FrontEnd"
 
 
 def _stub_session(monkeypatch) -> None:
-    async def _anonymous(_request):
+    async def _anonymous(_request, **_options):
         return None
 
     monkeypatch.setattr(session_middleware, "authenticate", _anonymous)
@@ -33,17 +33,14 @@ def _stub_session(monkeypatch) -> None:
 @pytest.fixture
 def authed(monkeypatch):
     _stub_session(monkeypatch)
-    app.dependency_overrides[require_evaluation_access] = lambda: None
+    stub_signed_in(monkeypatch)
+
+    async def authorized(_identity):
+        return True
+
+    monkeypatch.setattr(session_middleware, "is_dashboard_admin", authorized)
     app.dependency_overrides[require_session_id] = lambda: "session-test"
     app.dependency_overrides[require_user_id] = lambda: "user-test"
-    yield client
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def machine(monkeypatch):
-    _stub_session(monkeypatch)
-    monkeypatch.setattr(config, "EVALUATION_DASHBOARD_TOKEN", "local-verification-token")
     yield client
     app.dependency_overrides.clear()
 
@@ -56,18 +53,13 @@ def test_detailed_evaluation_endpoints_require_authentication(monkeypatch):
     assert _needs_session("/api/v1/evaluation/exams/exam_1")
 
 
-def test_machine_token_grants_read_only_access(machine, monkeypatch):
-    monkeypatch.setattr(
-        evaluation_store, "overview_summary", lambda **kwargs: {"window": kwargs}
-    )
-    denied = machine.get("/api/v1/evaluation/overview")
-    assert denied.status_code == 401
-    allowed = machine.get(
+def test_old_machine_token_cannot_grant_read_access(monkeypatch):
+    _stub_session(monkeypatch)
+    denied = client.get(
         "/api/v1/evaluation/overview",
         headers={"X-Evaluation-Token": "local-verification-token"},
     )
-    assert allowed.status_code == 200
-    assert allowed.json()["window"]["days"] == 30
+    assert denied.status_code == 401
 
 
 def test_overview_endpoint_forwards_filters(authed, monkeypatch):
@@ -189,7 +181,7 @@ def test_benchmark_comparison_requires_at_least_two_ids(authed):
     assert response.status_code == 400
 
 
-def test_legacy_eval_summary_contract_remains_available(monkeypatch):
+def test_legacy_eval_summary_contract_remains_available(authed, monkeypatch):
     summary = {"total_exam_runs": 2, "overall": {}, "models": {}, "recent_exam_runs": []}
     monkeypatch.setattr(evaluation_store, "load_eval_summary", lambda: summary)
     response = client.get("/api/v1/eval-summary")
@@ -198,7 +190,7 @@ def test_legacy_eval_summary_contract_remains_available(monkeypatch):
     assert client.get("/api/v1/api/eval-summary").status_code == 200
 
 
-def test_evaluation_dashboard_pages_are_served_with_shared_assets():
+def test_evaluation_dashboard_pages_are_served_with_shared_assets(authed):
     redirect = client.get("/eval.html")
     assert redirect.status_code == 200
     assert "evaluation/overview.html" in redirect.text

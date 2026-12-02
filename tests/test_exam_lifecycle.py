@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from app.api import repositories
 from app.api.main import app
 from app.jobs import tasks as task_module
+from tests.auth_fakes import stub_signed_in
 
 
 EXAM_ID = "exam_canonical123"
@@ -22,6 +23,7 @@ SESSION_ID = "11111111-1111-4111-8111-111111111111"
 
 
 def _session(monkeypatch):
+    stub_signed_in(monkeypatch)
     value = {"id": SESSION_ID}
     monkeypatch.setattr(
         "app.api.session_middleware.repositories.resolve_session", lambda _token: value
@@ -453,6 +455,7 @@ lifecycle.renderPartialExamWarning({
   warnings: [{
     type: 'question_shortage', question_type: 'fill_in_the_blank',
     requested_count: 5, generated_count: 0, missing_count: 5,
+    missing_slot_ids: ['m1_fill_in_the_blank_4'],
     reason: 'No compatible finalized catalog tasks were available', stage: 'planning'
   }]
 });
@@ -468,7 +471,8 @@ console.log(JSON.stringify(warning));
     assert "18" in rendered and "23" in rendered and "5" in rendered
     if language == "en":
         assert "Fill-in-the-Blank" in rendered
-        assert "Missing:" in rendered
+        assert "Missing question: Fill-in-the-Blank #4" in rendered
+        assert "m1_fill_in_the_blank_4" not in rendered
         assert not any("\u0600" <= char <= "\u06ff" for char in rendered)
     else:
         assert "ملء الفراغ" in rendered
@@ -601,7 +605,4 @@ console.log(JSON.stringify(warning));
     assert process.returncode == 0, process.stderr
     rendered = json.loads(process.stdout)
     assert rendered["hidden"] is False
-    assert all(value in rendered["textContent"] for value in (
-        "Exam completed partially", "Requested: 46", "Generated: 46",
-        "Accepted: 45", "Failed: 1", "Model 1", "Equation", "Recovery exhausted",
-    ))
+    assert rendered["textContent"] == "Requested: 46 · Generated: 46 · Accepted: 45 · Failed: 1 · Missing: 0"

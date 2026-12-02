@@ -19,10 +19,10 @@ def is_configured() -> bool:
     return bool(config.CLERK_PUBLISHABLE_KEY and config.CLERK_SECRET_KEY)
 
 
-async def authenticate(request: Request) -> ClerkIdentity | None:
+async def authenticate(request: Request, *, allow_cookie: bool = False) -> ClerkIdentity | None:
     """Verify an optional Clerk bearer token and return its immutable subject."""
     authorization = request.headers.get("Authorization", "")
-    if not authorization:
+    if not authorization and not (allow_cookie and request.cookies.get("__session")):
         return None
     if not is_configured():
         raise ValueError("Clerk authentication is not configured")
@@ -44,6 +44,19 @@ async def authenticate(request: Request) -> ClerkIdentity | None:
     if not subject:
         raise ValueError("Clerk token has no subject")
     return ClerkIdentity(clerk_user_id=subject)
+
+
+async def is_dashboard_admin(identity: ClerkIdentity) -> bool:
+    expected_id = config.DASHBOARD_ADMIN_CLERK_USER_ID
+    if not expected_id or identity.clerk_user_id != expected_id:
+        return False
+    user = await Clerk(bearer_auth=config.CLERK_SECRET_KEY).users.get_async(user_id=expected_id)
+    return user.id == expected_id and any(
+        address.email_address.strip().casefold() == "abdelrahmanalabadla@gmail.com"
+        and address.verification is not None
+        and address.verification.status == "verified"
+        for address in user.email_addresses
+    )
 
 
 async def fetch_profile(clerk_user_id: str) -> dict[str, Any]:

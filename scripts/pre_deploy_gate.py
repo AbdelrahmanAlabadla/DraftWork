@@ -15,9 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import shutil
-import subprocess
 import sys
 import time
 import uuid
@@ -56,27 +54,20 @@ SMOKE_TESTS = [
     "tests/test_graph_pipeline_integration.py::test_resume_router_keeps_durable_plan_and_partial_questions",
     "tests/test_pipeline_completion_and_versioned_repair.py::test_cancelled_job_schedules_no_validation_or_recovery_work",
 ]
+from scripts.deployment_output import run
+
 IMAGE_REPO = "genexam-worker"
-NETWORK = os.environ.get("GENEXAM_SMOKE_NETWORK", "genexam_default")
-
-
-def run(command: list[str], *, timeout: int | None = None) -> subprocess.CompletedProcess:
-    print("$", " ".join(command), flush=True)
-    result = subprocess.run(
-        command, cwd=ROOT, text=True, capture_output=True, timeout=timeout,
-        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-    )
-    if result.stdout:
-        print(result.stdout, end="")
-    if result.stderr:
-        print(result.stderr, end="", file=sys.stderr)
-    return result
-
-
 def source_fingerprint() -> str:
     digest = hashlib.sha256()
     paths = sorted(
-        [*(ROOT / "app").rglob("*.py"), ROOT / "requirements.txt", ROOT / "Dockerfile"]
+        [
+            *(ROOT / "app").rglob("*.py"),
+            *(ROOT / "migrations").rglob("*.py"), *(ROOT / "migrations").rglob("*.sql"),
+            *(path for path in (ROOT / "FrontEnd").rglob("*") if path.is_file()),
+            *(ROOT / "scripts").glob("*.py"),
+            ROOT / "alembic.ini", ROOT / "compose.yaml", ROOT / "requirements.txt",
+            ROOT / "Dockerfile",
+        ]
     )
     for path in paths:
         digest.update(path.relative_to(ROOT).as_posix().encode())
@@ -98,7 +89,7 @@ def static_checks() -> None:
 def smoke_tests(extra_tests: list[str] | None = None) -> None:
     result = run([
         sys.executable, "-m", "pytest", *SMOKE_TESTS, *(extra_tests or []),
-        "-q", "-p", "no:cacheprovider",
+        "-q", "-rs", "-p", "no:cacheprovider",
     ])
     require(result.returncode == 0, "production-path smoke tests failed")
 
@@ -132,71 +123,46 @@ def verify_image(tag: str, fingerprint: str) -> None:
     )
 
 
-def docker_database_url() -> str | None:
-    env_file = ROOT / ".env"
-    if not env_file.exists():
-        return None
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("DOCKER_DATABASE_URL="):
-            return line.split("=", 1)[1].strip() or None
-    return None
-
-
 def verify_candidate_worker(tag: str, fingerprint: str) -> None:
-    name = f"genexam-worker-smoke-{uuid.uuid4().hex[:8]}"
-    queue = f"smoke-{uuid.uuid4().hex[:8]}"
-    health = (
-        "python -c \"import os,sys,psutil; alive=any('celery' in ' '.join(p.info.get('cmdline') or []) "
-        "and 'worker' in (p.info.get('cmdline') or []) for p in psutil.process_iter(['cmdline'])); "
-        "sys.exit(0 if alive else 1)\""
-    )
-    command = [
-        "docker", "run", "-d", "--name", name,
-        "--network", NETWORK,
-        "--env-file", str(ROOT / ".env"),
-        "-e", "APP_ENV=test",
-        "-e", "EMBEDDING_REQUIRE_CUDA=false",
-        "-e", "EMBEDDING_DEVICE=cpu",
-        "-e", "CELERY_BROKER_URL=redis://redis:6379/0",
-        "-e", f"APP_SOURCE_FINGERPRINT={fingerprint}",
-    ]
-    database_url = docker_database_url()
-    if database_url:
-        command.extend(["-e", f"DATABASE_URL={database_url}"])
-    command.extend([
-        "--health-cmd", health,
-        "--health-interval", "5s",
-        "--health-timeout", "5s",
-        "--health-retries", "6",
-        "--entrypoint", "celery",
-        tag, "-A", "app.jobs.celery_app:celery_app", "worker",
-        "--loglevel=INFO", "--pool=solo", "--concurrency=1",
-        "-Q", queue, "--hostname", f"{queue}@%h",
-    ])
+    nonce = uuid.uuid4().hex
+    name = f"genexam-worker-smoke-{nonce}"
+    network = f"genexam-smoke-{nonce}"
+    queue = f"smoke-{nonce}"
+    broker = f"{name}-redis"
+    image = run(["docker", "inspect", "--format", "{{.Image}}", "genexam-redis"])
+    require(image.returncode == 0, "local Redis image is unavailable")
+    started = run(["docker", "network", "create", "--internal", network])
+    require(started.returncode == 0, "cannot create isolated candidate network")
     try:
-        started = run(command)
-        require(started.returncode == 0, "candidate worker failed to start")
-        deadline = time.time() + 75
-        state = "starting"
-        while time.time() < deadline:
-            inspect = run([
-                "docker", "inspect", "--format",
-                "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
-                name,
-            ])
-            fields = inspect.stdout.strip().split()
-            state = fields[1] if len(fields) > 1 else fields[0] if fields else "unknown"
-            if state == "healthy":
-                break
-            if fields and fields[0] == "exited":
-                break
-            time.sleep(3)
-        if state != "healthy":
-            logs = run(["docker", "logs", "--tail", "80", name])
-            raise SystemExit(f"GATE FAILED: candidate worker health={state}")
-        print(f"Candidate worker healthy: {name} (queue {queue})")
+        redis = run(["docker", "run", "-d", "--name", broker, "--network", network,
+                     image.stdout.strip()])
+        require(redis.returncode == 0, "cannot start isolated smoke broker")
+        common = ["--network", network, "-e", "APP_ENV=test", "-e",
+                  f"CELERY_BROKER_URL=redis://{broker}:6379/0",
+                  "-e", "DEPLOYMENT_SMOKE_ONLY=1"]
+        worker = run(["docker", "run", "-d", "--name", name, *common,
+                      "--entrypoint", "celery", tag, "-A",
+                      "app.jobs.celery_app:celery_app", "worker", "--loglevel=WARNING",
+                      "--pool=solo", "--concurrency=1", "-Q", queue])
+        require(worker.returncode == 0, "isolated candidate worker did not start")
+        probe = (
+            "import os,sys,time; from redis import Redis; "
+            "from app.jobs.celery_app import celery_app; "
+            "r=Redis.from_url(os.environ['CELERY_BROKER_URL']); "
+            "celery_app.send_task('genexam.deployment_smoke', args=[sys.argv[2]], queue=sys.argv[1]); "
+            "deadline=time.monotonic()+60\n"
+            "while time.monotonic()<deadline:\n"
+            " if r.get('deployment-smoke:'+sys.argv[2]) == sys.argv[2].encode(): sys.exit(0)\n"
+            " time.sleep(0.5)\n"
+            "sys.exit(1)"
+        )
+        result = run(["docker", "run", "--rm", *common, "--entrypoint", "python",
+                      tag, "-c", probe, queue, nonce], timeout=75, show_output=False)
+        require(result.returncode == 0, "isolated candidate did not complete its smoke task")
+        print(f"Candidate worker completed isolated smoke task: {fingerprint[:12]}")
     finally:
-        run(["docker", "rm", "-f", name])
+        run(["docker", "rm", "-f", name, broker], show_output=False)
+        run(["docker", "network", "rm", network], show_output=False)
 
 
 def main() -> int:

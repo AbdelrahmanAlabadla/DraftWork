@@ -51,6 +51,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(SessionMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(config.CORS_ALLOW_ORIGINS),
@@ -58,7 +59,6 @@ app.add_middleware(
     allow_methods=list(config.CORS_ALLOW_METHODS),
     allow_headers=list(config.CORS_ALLOW_HEADERS),
 )
-app.add_middleware(SessionMiddleware)
 if config.IS_PRODUCTION:
     app.add_middleware(HTTPSRedirectMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(config.ALLOWED_HOSTS))
@@ -77,6 +77,12 @@ if _FRONTEND_DIR.exists():
 
 @app.middleware("http")
 async def request_logging(request: Request, call_next):
+    # A shared local mount keeps admission closed across candidate restarts.
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+        Path(config.LOCAL_STORAGE_ROOT).parent / ".deployment-maintenance"
+    ).exists():
+        return JSONResponse({"detail": "Deployment in progress. Try again shortly."},
+                            status_code=503, headers={"Retry-After": "60"})
     supplied_request_id = request.headers.get("X-Request-ID", "")
     request_id = (
         supplied_request_id
