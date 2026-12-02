@@ -20,9 +20,11 @@ from app.file_validation import validate_pdf
 from app.jobs import tasks as task_module
 from app.offline.parser import ParserError
 from app.offline.pipeline import PipelineError
+from tests.auth_fakes import stub_signed_in
 
 
 def _session_fakes(monkeypatch):
+    stub_signed_in(monkeypatch)
     session = {"id": "11111111-1111-4111-8111-111111111111"}
     monkeypatch.setattr(
         "app.api.session_middleware.repositories.resolve_session",
@@ -190,7 +192,7 @@ def test_generation_idempotency_reuses_job_and_validates_selection(monkeypatch):
     monkeypatch.setattr(
         repositories,
         "get_document_for_session",
-        lambda document_id, session_id: {
+        lambda document_id, session_id, user_id=None: {
             "id": document_id,
             "status": "ready",
             "structure_storage_key": "structure.json",
@@ -219,7 +221,7 @@ def test_generation_idempotency_reuses_job_and_validates_selection(monkeypatch):
 
     assert response.status_code == 202
     assert captured["idempotency_key"] == "generation-operation-123"
-    assert captured["user_id"] is None
+    assert captured["user_id"] == "user-test"
     assert len(captured["request_hash"]) == 64
 
 

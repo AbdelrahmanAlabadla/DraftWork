@@ -1,0 +1,73 @@
+.legal-page { max-width: 52rem; margin: 2rem auto; padding: 0 1rem 2rem; }
+.legal-page article { line-height: 1.8; }
+.legal-header { margin-block-end: 2rem; display: flex; }
+.legal-page h2 { margin-block: 1.4rem .35rem; }
+.legal-page p { margin-block: .55rem 1rem; }
+.legal-page a, .legal-links a { color: #ff9a55; text-underline-offset: .2em; }
+.legal-links { display: flex; gap: .65rem 1.3rem; flex-wrap: wrap; margin-block: 1.25rem; }
+.legal-footer { padding: 0 1rem; margin-inline: auto; max-width: 70rem; }
+.account-dialog { border: 1px solid #50555b; border-radius: 1rem; background: #1c1f22; color: #f3f4f6; padding: 1.4rem; width: min(32rem, calc(100vw - 2rem)); margin: auto; }
+.account-dialog::backdrop { background: rgb(0 0 0 / .72); }
+.account-dialog p { margin-block: .8rem 1.1rem; line-height: 1.6; }
+.account-dialog-actions { display: flex; justify-content: flex-end; gap: .65rem; flex-wrap: wrap; margin-block-start: 1rem; }
+.account-dialog button, #legalConsent button { margin: 0; width: auto; }
+.account-dialog label, #legalConsent label { display: flex; align-items: baseline; gap: .65rem; margin-block: .7rem; }
+.legal-page [hidden] { display: none !important; }
+body[data-auth-page] {
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+}
+body[data-auth-page] .legal-page {
+  width: min(100%, 32rem);
+  margin: 0;
+  padding: 2rem 1rem;
+}
+body[data-auth-page] .legal-header {
+  position: relative;
+  justify-content: center;
+  align-items: center;
+  margin-block-end: 1.25rem;
+}
+body[data-auth-page] #langSwitch {
+  position: absolute;
+  inset-inline-end: 0;
+}
+body[data-auth-page] .auth-panel {
+  width: min(100%, 30rem);
+  min-height: 0;
+  margin-inline: auto;
+  padding: clamp(1rem, 5vw, 2rem);
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  border-radius: 1.125rem;
+  box-shadow: 0 16px 40px rgb(0 0 0 / .24);
+}
+body[data-auth-page] .auth-panel h1 {
+  margin-block-end: 1.35rem;
+  text-align: center;
+  font-size: clamp(1.25rem, 4vw, 1.7rem);
+  line-height: 1.25;
+}
+body[data-auth-page] .auth-loading {
+  justify-content: center;
+  text-align: center;
+}
+body[data-auth-page] .clerk-auth-mount,
+body[data-auth-page] .cl-rootBox,
+body[data-auth-page] .cl-cardBox {
+  width: 100%;
+  min-width: 0;
+  margin-inline: auto;
+}
+body[data-auth-page] .legal-links {
+  justify-content: center;
+  font-size: .8125rem;
+}
+body[data-auth-page] .legal-links a {
+  color: var(--muted);
+}
+body[data-auth-page] .legal-links a:hover {
+  color: var(--text);
+}
+#dashboardLink[hidden] { display: none !important; }

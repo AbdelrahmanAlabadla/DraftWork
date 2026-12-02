@@ -1,32 +1,33 @@
 import { initClerk } from "./auth.js";
+import { destinationLink, requestedDestination } from "./auth-destination.js";
+import { initI18n, t } from "./i18n.js";
 
+initI18n();
+document.title = t(`account.${document.body.dataset.authPage}_title`) + " · DraftWork";
 const target = document.getElementById("clerkAuth");
 const loading = document.getElementById("authLoading");
-const requestedRedirect = new URLSearchParams(window.location.search).get("redirect_url");
-const redirectUrl = (
-  requestedRedirect?.startsWith("/") && !requestedRedirect.startsWith("//")
-) ? requestedRedirect : "/";
+const destination = requestedDestination();
+const redirectUrl = destinationLink("/legal-accept.html", destination);
+const signInUrl = destinationLink("/sign-in.html", destination);
+const signUpUrl = destinationLink("/sign-up.html", destination);
+document.addEventListener("draftwork:language-changed", () => location.reload());
 const clerkAppearance = {
   variables: {
     colorPrimary: "#f36e15",
+    colorPrimaryForeground: "#19120d",
     colorBackground: "#1c1f22",
-    colorInputBackground: "#23272b",
-    colorInputText: "#f3f4f6",
-    colorText: "#f3f4f6",
-    colorTextSecondary: "#c0c4ca",
+    colorInput: "#23272b",
+    colorInputForeground: "#f3f4f6",
+    colorForeground: "#f3f4f6",
+    colorMutedForeground: "#c0c4ca",
     borderRadius: "10px",
   },
   elements: {
-    cardBox: { width: "100%", boxShadow: "none" },
-    card: { width: "100%", boxShadow: "none", padding: "0" },
+    cardBox: { width: "100%", boxShadow: "none", border: "0" },
+    card: { width: "100%", boxShadow: "none", padding: "0", background: "transparent" },
     headerTitle: { display: "none" },
     headerSubtitle: { display: "none" },
     formFieldLabel: { color: "#ffffff" },
-    formFieldInput: {
-      color: "#ffffff",
-      caretColor: "#ffffff",
-      borderColor: "#5f6670",
-    },
     formFieldInputShowPasswordButton: { color: "#ffffff" },
     formFieldAction: {
       color: "#ff8a3d",
@@ -44,11 +45,13 @@ const clerkAppearance = {
     },
     dividerText: { color: "#ffffff" },
     socialButtonsBlockButton: {
-      backgroundColor: "#ffffff",
-      borderColor: "#ffffff",
-      color: "#151719",
+      minHeight: "42px",
+      backgroundColor: "#282c31",
+      borderColor: "#4a5058",
+      color: "#f3f4f6",
     },
-    socialButtonsBlockButtonText: { color: "#151719", fontWeight: "600" },
+    socialButtonsBlockButtonText: { color: "#f3f4f6", fontWeight: "600" },
+    formButtonPrimary: { minHeight: "42px", fontWeight: "700" },
     footer: { background: "transparent" },
     footerActionText: { color: "#d7d9dd" },
     footerActionLink: { color: "#ff8a3d", fontWeight: "700" },
@@ -61,25 +64,29 @@ try {
   if (loading) loading.hidden = true;
   if (target) {
     target.classList.add("auth-error");
-    target.textContent = "Account access is temporarily unavailable. You can continue anonymously and try again later.";
+    target.textContent = t("account.unavailable");
   }
 }
 if (!clerk || !target) {
   if (loading) loading.hidden = true;
-  if (target && !target.textContent) target.textContent = "Authentication is not configured.";
+  if (target && !target.textContent) target.textContent = t("account.unavailable");
 } else if (clerk.isSignedIn) {
   window.location.replace(redirectUrl);
 } else if (document.body.dataset.authPage === "signup") {
   if (loading) loading.hidden = true;
   clerk.mountSignUp(target, {
-    signInUrl: "/sign-in.html",
+    signInUrl,
+    routing: "hash",
+    signInForceRedirectUrl: redirectUrl,
     forceRedirectUrl: redirectUrl,
     appearance: clerkAppearance,
   });
 } else {
   if (loading) loading.hidden = true;
   clerk.mountSignIn(target, {
-    signUpUrl: "/sign-up.html",
+    signUpUrl,
+    routing: "hash",
+    signUpForceRedirectUrl: redirectUrl,
     forceRedirectUrl: redirectUrl,
     appearance: clerkAppearance,
   });

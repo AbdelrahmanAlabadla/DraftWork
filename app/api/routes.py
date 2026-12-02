@@ -7,12 +7,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api import storage as registry
 from app.api import evaluation_store, repositories
+from app.api.session_middleware import require_dashboard_access
 from app import db
 from app.config import (
     CELERY_BROKER_URL,
@@ -40,7 +41,7 @@ router = APIRouter()
 @router.get("/api/v1/eval-summary")
 @router.get("/api/v1/api/eval-summary", include_in_schema=False)
 @router.get("/api/eval-summary", include_in_schema=False)
-def eval_summary() -> dict[str, Any]:
+def eval_summary(_access: None = Depends(require_dashboard_access)) -> dict[str, Any]:
     """Return a read-only aggregate of persisted evaluation telemetry."""
     try:
         return evaluation_store.load_eval_summary()

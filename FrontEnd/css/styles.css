@@ -1845,19 +1845,36 @@ html[dir="rtl"] .toggle.on::after {
   text-underline-offset: 3px;
 }
 .clerk-auth-mount .cl-formFieldInput {
-  color: #fff !important;
-  caret-color: #fff;
+  color-scheme: dark;
+  background-color: #23272b !important;
+  border-color: #747d88;
+  color: #f3f4f6 !important;
+  caret-color: #f3f4f6;
+}
+.clerk-auth-mount .cl-formFieldInput::placeholder {
+  color: #aeb6c0;
+}
+.clerk-auth-mount .cl-formFieldInput:autofill {
+  box-shadow: 0 0 0 100px #23272b inset !important;
+  -webkit-text-fill-color: #f3f4f6;
+}
+body[data-auth-page] .cl-lastAuthenticationStrategyBadge {
+  background-color: #423022 !important;
+  color: #ffe0c5 !important;
 }
 .clerk-auth-mount .cl-formFieldInputShowPasswordButton {
   color: #fff !important;
 }
-.clerk-auth-mount .cl-socialButtonsBlockButton {
-  background: #fff !important;
-  border-color: #fff !important;
-  color: #151719 !important;
+body[data-auth-page] .cl-socialButtonsBlockButton {
+  background: #282c31 !important;
+  border: 1px solid #4a5058 !important;
+  color: var(--text) !important;
 }
-.clerk-auth-mount .cl-socialButtonsBlockButtonText {
-  color: #151719 !important;
+body[data-auth-page] .cl-socialButtonsBlockButton:hover {
+  background: #31363c !important;
+}
+body[data-auth-page] .cl-socialButtonsBlockButtonText {
+  color: var(--text) !important;
   font-weight: 600;
 }
 .auth-error {

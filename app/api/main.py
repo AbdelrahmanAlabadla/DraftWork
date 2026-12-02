@@ -51,6 +51,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(SessionMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(config.CORS_ALLOW_ORIGINS),
@@ -58,7 +59,6 @@ app.add_middleware(
     allow_methods=list(config.CORS_ALLOW_METHODS),
     allow_headers=list(config.CORS_ALLOW_HEADERS),
 )
-app.add_middleware(SessionMiddleware)
 if config.IS_PRODUCTION:
     app.add_middleware(HTTPSRedirectMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(config.ALLOWED_HOSTS))

@@ -1,13 +1,6 @@
-"""Authenticated API for the Evaluation dashboard.
-
-Read endpoints are available to any authenticated operator (a Clerk session, or
-the optional ``X-Evaluation-Token`` machine credential when configured).
-Benchmark creation and cancellation always require a signed-in user and a
-browser session because they create real generation jobs.
-"""
+"""Evaluation API protected by the dashboard authorization middleware."""
 from __future__ import annotations
 
-import secrets
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -15,23 +8,19 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import config, db
 from app.api import benchmarks, evaluation_store, repositories
-from app.api.session_middleware import require_session_id, require_user_id
+from app.api.session_middleware import require_dashboard_access, require_session_id, require_user_id
 
-router = APIRouter(prefix="/api/v1/evaluation", tags=["evaluation"])
+router = APIRouter(
+    prefix="/api/v1/evaluation", tags=["evaluation"], dependencies=[Depends(require_dashboard_access)],
+)
 
 MAX_WINDOW_DAYS = 365
 DEFAULT_WINDOW_DAYS = 30
 
 
-def require_evaluation_access(
-    request: Request,
-    x_evaluation_token: Annotated[str | None, Header(alias="X-Evaluation-Token")] = None,
-) -> None:
-    """Allow a signed-in operator, or the configured machine token."""
-    token = config.EVALUATION_DASHBOARD_TOKEN
-    if token and x_evaluation_token and secrets.compare_digest(x_evaluation_token, token):
-        return
-    require_user_id(request)
+@router.get("/access")
+def dashboard_access() -> dict:
+    return {"allowed": True}
 
 
 def require_evaluation_operator(request: Request) -> str:
@@ -59,7 +48,6 @@ def _handle_database_unavailable(exc: Exception) -> HTTPException:
 def evaluation_overview(
     days: int | None = Query(default=None, ge=0, le=MAX_WINDOW_DAYS),
     include_benchmarks: bool = Query(default=False),
-    _access: None = Depends(require_evaluation_access),
 ) -> dict[str, Any]:
     try:
         return evaluation_store.overview_summary(
@@ -77,7 +65,6 @@ def evaluation_exams(
     days: int | None = Query(default=None, ge=0, le=MAX_WINDOW_DAYS),
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    _access: None = Depends(require_evaluation_access),
 ) -> dict[str, Any]:
     try:
         return evaluation_store.list_exam_reports(
@@ -95,7 +82,6 @@ def evaluation_exams(
 @router.get("/exams/{exam_id}")
 def evaluation_exam_detail(
     exam_id: str,
-    _access: None = Depends(require_evaluation_access),
 ) -> dict[str, Any]:
     try:
         report = evaluation_store.exam_report(exam_id)
@@ -110,7 +96,6 @@ def evaluation_exam_detail(
 def evaluation_pipeline(
     days: int | None = Query(default=None, ge=0, le=MAX_WINDOW_DAYS),
     include_benchmarks: bool = Query(default=False),
-    _access: None = Depends(require_evaluation_access),
 ) -> dict[str, Any]:
     try:
         return evaluation_store.pipeline_analytics(

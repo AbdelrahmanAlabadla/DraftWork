@@ -12,6 +12,7 @@ import { step, toggleType, updateTotal } from "./qtypes.js";
 import { copyExam, renderExamOutput } from "./exam-view.js";
 import { initExport } from "./export.js";
 import { initAuthNavigation } from "./auth.js";
+import { accountConfirmations, askConfirmation, saveConfirmation } from "./account-confirmations.js";
 import { initMyExamsDialog, loadExamIntoPreview } from "./my-exams-dialog.js";
 import { loadUsageDashboard } from "./usage-dashboard.js";
 
@@ -227,6 +228,7 @@ function initGenerate() {
   });
 
   btn.addEventListener("click", async () => {
+    if (btn.disabled) return;
     if (!state.uploadDone) {
       alert(t("alert.upload_first"));
       return;
@@ -237,6 +239,20 @@ function initGenerate() {
     }
 
     btn.disabled = true;
+    let disclosure;
+    try {
+      disclosure = await accountConfirmations("/#generateBtn");
+      if (!disclosure) { btn.disabled = false; return; }
+      if (!disclosure.ai_disclaimer_suppressed) {
+        const consent = await askConfirmation("ai");
+        if (!consent) { btn.disabled = false; return; }
+        if (consent.suppress) await saveConfirmation({ kind: "ai", version: disclosure.ai_version });
+      }
+    } catch (_) {
+      btn.disabled = false;
+      alert(t("account.unavailable"));
+      return;
+    }
     cancellationRequested = false;
     generationCompleted = false;
     generationFailed = false;
@@ -291,7 +307,8 @@ function initGenerate() {
         `generation:${state.currentDocId}`
       );
       const { ok, status, data } = await postJSON(
-        `/documents/${state.currentDocId}/exam-jobs`, body, operation.key
+        `/documents/${state.currentDocId}/exam-jobs`, body, operation.key,
+        { "X-AI-Disclosure": disclosure.ai_version }
       );
       if (ok && data.job_id) {
         completeIdempotentOperation(operation);

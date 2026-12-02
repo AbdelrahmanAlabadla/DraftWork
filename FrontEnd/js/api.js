@@ -26,8 +26,8 @@ export function completeIdempotentOperation(operation) {
   try { sessionStorage.removeItem(operation.storageKey); } catch (_) { /* no-op */ }
 }
 
-export async function postJSON(path, body, idempotencyKey = null) {
-  let headers = { "Content-Type": "application/json" };
+export async function postJSON(path, body, idempotencyKey = null, extraHeaders = {}) {
+  let headers = { "Content-Type": "application/json", ...extraHeaders };
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   headers = await authHeaders(headers);
   const res = await fetch(`${BASE}${path}`, {

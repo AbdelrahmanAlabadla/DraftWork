@@ -1,3 +1,6 @@
+import { t, uiLanguage } from "./i18n.js";
+import { destinationLink, safeDestination } from "./auth-destination.js";
+
 const AUTH_CONFIG_URL = "/api/v1/auth/config";
 let clerkPromise = null;
 let lastClaimedSessionId = null;
@@ -36,8 +39,12 @@ export async function initClerk() {
       `${origin}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`,
       { "data-clerk-publishable-key": config.publishable_key }
     );
+    const localization = uiLanguage() === "ar"
+      ? (await import("/vendor/clerk/ar-SA.mjs")).arSA : undefined;
     await window.Clerk.load({
       ui: { ClerkUI: window.__internal_ClerkUICtor },
+      localization,
+      telemetry: false,
       signInUrl: "/sign-in.html",
       signUpUrl: "/sign-up.html",
       afterSignOutUrl: "/",
@@ -95,7 +102,7 @@ function renderNavigation(clerk) {
       customMenuItems: [
         { label: "manageAccount" },
         {
-          label: "My Exams",
+          label: t("account.my_exams"),
           onClick: () => {
             document.dispatchEvent(new CustomEvent("draftwork:open-my-exams"));
           },
@@ -109,6 +116,10 @@ function renderNavigation(clerk) {
 }
 
 export async function initAuthNavigation() {
+  const signIn = document.querySelector("#authSignedOut a");
+  if (signIn) signIn.addEventListener("click", () => {
+    signIn.href = destinationLink("/sign-in.html", safeDestination(location.pathname + location.search + location.hash));
+  });
   let clerk;
   try {
     clerk = await initClerk();
@@ -120,13 +131,28 @@ export async function initAuthNavigation() {
   if (!clerk) return;
   let wasSignedIn = Boolean(clerk.isSignedIn);
   if (clerk.isSignedIn) await claimSession().catch(() => {});
+  const dashboard = document.getElementById("dashboardLink");
+  let permissionCheck = 0;
+  async function updateDashboardLink() {
+    if (!dashboard) return;
+    dashboard.hidden = true;
+    const check = ++permissionCheck;
+    const sessionId = clerk.session?.id;
+    if (!clerk.isSignedIn || !sessionId) return;
+    const response = await fetch("/api/v1/evaluation/access", {
+      credentials: "same-origin", headers: await authHeaders(),
+    }).catch(() => null);
+    if (check === permissionCheck && sessionId === clerk.session?.id) dashboard.hidden = !response?.ok;
+  }
+  await updateDashboardLink();
   clerk.addListener(async () => {
     renderNavigation(clerk);
+    await updateDashboardLink();
     if (clerk.isSignedIn) await claimSession().catch(() => {});
     if (wasSignedIn && !clerk.isSignedIn) {
       // Any Clerk sign-out path, including UserButton, asks FastAPI to replace
       // the account-owned cookie with a clean anonymous DraftWork session.
-      await fetch("/api/v1/documents", { credentials: "same-origin" }).catch(() => {});
+      await fetch("/api/v1/me", { credentials: "same-origin" }).catch(() => {});
     }
     wasSignedIn = Boolean(clerk.isSignedIn);
   });

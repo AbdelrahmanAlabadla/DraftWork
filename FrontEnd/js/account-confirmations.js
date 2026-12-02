@@ -1,0 +1,70 @@
+import { getJSON, postJSON } from "./api.js";
+import { initClerk } from "./auth.js";
+import { destinationLink } from "./auth-destination.js";
+import { t } from "./i18n.js";
+
+export async function accountConfirmations(destination) {
+  if (!(await initClerk())?.isSignedIn) {
+    window.location.assign(destinationLink("/sign-in.html", destination));
+    return null;
+  }
+  const result = await getJSON("/me/confirmations");
+  if (!result.ok) throw new Error(t("account.unavailable"));
+  if (!result.data.legal_accepted) {
+    window.location.assign(destinationLink("/legal-accept.html", destination));
+    return null;
+  }
+  return result.data;
+}
+
+export async function saveConfirmation(body) {
+  const result = await postJSON("/me/confirmations", body);
+  if (!result.ok) throw new Error(t(result.status === 409 ? "account.version_changed" : "account.unavailable"));
+  return result.data;
+}
+
+export function askConfirmation(kind) {
+  return new Promise((resolve) => {
+    const previousFocus = document.activeElement;
+    const dialog = document.createElement("dialog");
+    dialog.className = "account-dialog";
+    dialog.setAttribute("aria-labelledby", "confirmation-title");
+    dialog.setAttribute("aria-describedby", "confirmation-text");
+    const heading = document.createElement("h2");
+    heading.id = "confirmation-title";
+    heading.textContent = t(`account.${kind}_title`);
+    const text = document.createElement("p");
+    text.id = "confirmation-text";
+    text.textContent = t(`account.${kind}_text`);
+    const form = document.createElement("form");
+    form.method = "dialog";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    if (kind === "ai") {
+      const label = document.createElement("label");
+      label.append(checkbox, document.createTextNode(t("account.ai_hide")));
+      form.append(label);
+    }
+    const actions = document.createElement("div");
+    actions.className = "account-dialog-actions";
+    for (const [value, label] of [["cancel", "account.cancel"], ["accept", `account.${kind}_agree`]]) {
+      const button = document.createElement("button");
+      button.type = "submit";
+      button.value = value;
+      button.className = value === "accept" ? "generate-btn" : "copy-btn";
+      button.textContent = t(label);
+      if (value === "cancel") button.autofocus = true;
+      actions.append(button);
+    }
+    form.append(actions);
+    dialog.append(heading, text, form);
+    dialog.addEventListener("close", () => {
+      const result = dialog.returnValue === "accept" ? { suppress: checkbox.checked } : null;
+      dialog.remove();
+      resolve(result);
+      requestAnimationFrame(() => previousFocus?.focus());
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}

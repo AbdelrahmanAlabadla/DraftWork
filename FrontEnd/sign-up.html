@@ -1,40 +1,21 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Create account · DraftWork</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create an account · DraftWork</title>
   <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/legal.css">
 </head>
 <body class="auth-body" data-auth-page="signup">
-  <main class="auth-shell">
-    <section class="auth-intro" aria-labelledby="authIntroTitle">
-      <a class="auth-brand" href="/">Draft<span>Work</span></a>
-      <div>
-        <p class="auth-kicker">Save your work</p>
-        <h1 id="authIntroTitle">Your anonymous exams come with you.</h1>
-        <p class="auth-intro-copy">Create an account after generating an exam and DraftWork attaches the current session without moving or regenerating anything.</p>
-        <ul class="auth-benefits">
-          <li>Claim exams already made in this browser</li>
-          <li>Access My Exams across devices</li>
-          <li>Keep using DraftWork anonymously whenever you prefer</li>
-        </ul>
-      </div>
-      <a class="auth-guest-link" href="/">Continue without an account →</a>
-    </section>
+  <main class="legal-page">
+    <header class="header legal-header"><a class="auth-brand" href="/">Draft<span>Work</span></a></header>
     <section class="auth-panel" aria-labelledby="authPanelTitle">
-      <a class="auth-back" href="/">← Back to DraftWork</a>
-      <div class="auth-panel-heading">
-        <p class="auth-kicker">Create your account</p>
-        <h2 id="authPanelTitle">Sign up for DraftWork</h2>
-        <p>Use Google for a quick start, or create an account with email and password.</p>
-      </div>
-      <div id="authLoading" class="auth-loading" role="status">
-        <span class="auth-loading-dot"></span> Loading secure sign-up…
-      </div>
+      <h1 id="authPanelTitle" data-i18n="account.signup_title">Create your DraftWork account</h1>
+      <p id="authLoading" class="auth-loading" role="status" data-i18n="account.loading">Loading secure account access…</p>
       <div id="clerkAuth" class="clerk-auth-mount" aria-live="polite"></div>
-      <p class="auth-switch">Already have an account? <a href="/sign-in.html">Sign in</a></p>
     </section>
+    <footer><nav class="legal-links" aria-label="Legal" data-i18n-aria="legal.navigation"><a href="/terms.html" data-i18n="legal.terms">Terms and Conditions</a><a href="/privacy.html" data-i18n="legal.privacy">Privacy Policy</a><a href="/cookies.html" data-i18n="legal.cookies">Cookie Policy</a></nav></footer>
   </main>
   <script type="module" src="/js/auth-page.js"></script>
 </body>

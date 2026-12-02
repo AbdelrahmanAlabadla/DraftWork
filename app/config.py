@@ -395,7 +395,7 @@ BENCHMARK_MAX_REPEATS: int = max(
 # Optional machine credential for the evaluation dashboard.  When configured, a
 # request carrying the matching X-Evaluation-Token header may read evaluation
 # analytics without a Clerk session.  Leave unset to require a signed-in user.
-EVALUATION_DASHBOARD_TOKEN: str | None = _env("EVALUATION_DASHBOARD_TOKEN")
+DASHBOARD_ADMIN_CLERK_USER_ID: str | None = _env("DASHBOARD_ADMIN_CLERK_USER_ID")
 PARSING_TIMEOUT_SECONDS: int = max(
     1, int(_env("PARSING_TIMEOUT_SECONDS", "120") or "120")
 )
@@ -454,7 +454,7 @@ CORS_ALLOW_HEADERS: tuple[str, ...] = tuple(
     for header in (
         _env(
             "CORS_ALLOW_HEADERS",
-            "Content-Type,Idempotency-Key,X-Request-ID,Authorization",
+            "Content-Type,Idempotency-Key,X-Request-ID,Authorization,X-AI-Disclosure",
         )
         or ""
     ).split(",")

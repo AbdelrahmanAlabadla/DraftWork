@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import secrets
+from pathlib import Path
+from posixpath import normpath
+from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from app import config, db
 from app.api import repositories
+from app.api.account_legal import AI_VERSION, account_status
 from app.api.request_context import reset_session_id, set_session_id
-from app.auth.clerk import authenticate, fetch_profile
+from app.auth.clerk import authenticate, fetch_profile, is_dashboard_admin
 from app.errors import ErrorCode, public_error_payload
 
 
@@ -17,14 +21,18 @@ def _needs_session(path: str) -> bool:
     # The versioned API is the durable, isolated contract.  Unversioned routes
     # remain temporarily available for existing local scripts and pipeline
     # regression tests while the browser migrates to /api/v1.
-    sessionless_paths = {
-        "/api/v1/auth/config",
-        # Developer telemetry is global and read-only.  It must not participate
-        # in browser sessions or rotate a signed-in user's document cookie.
-        "/api/v1/eval-summary",
-        "/api/v1/api/eval-summary",
-    }
-    return path.startswith("/api/v1/") and path not in sessionless_paths
+    return path.startswith("/api/v1/") and path != "/api/v1/auth/config"
+
+
+def _denied(status: int, code: str) -> JSONResponse:
+    return JSONResponse({"detail": code}, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def _dashboard_path(path: str) -> bool:
+    return (
+        path == "/api/v1/evaluation" or path.startswith("/api/v1/evaluation/")
+        or path in {"/api/eval-summary", "/api/v1/eval-summary", "/api/v1/api/eval-summary"}
+    )
 
 
 def _create_session() -> tuple[dict, str]:
@@ -41,13 +49,75 @@ class SessionMiddleware(BaseHTTPMiddleware):
             or request.url.path.startswith("/exams/")
         ) and not config.ENABLE_LEGACY_SYNC_API:
             return JSONResponse(status_code=404, content={"detail": "Not found"})
-        if not _needs_session(request.url.path):
+        path = request.url.path
+        # Normalize path separators and dot segments as the static file handler does.
+        normalized = normpath("/" + path.replace("\\", "/").lstrip("/"))
+        # Windows serves static files case-insensitively and may ignore trailing dots.
+        normalized = "/".join(part.rstrip(" .").casefold() for part in normalized.split("/"))
+        dashboard_page = normalized in {"/evaluation", "/eval.html"} or normalized.startswith("/evaluation/")
+        dashboard_api = _dashboard_path(normalized)
+        upload = request.method == "POST" and path.rstrip("/") in {"/upload", "/api/v1/documents"}
+        generation = (
+            request.method == "POST" and path.startswith("/api/v1/documents/")
+            and path.rstrip("/").endswith("/exam-jobs")
+        )
+        protected = (
+            dashboard_api or upload or generation
+            or path.startswith(("/api/v1/documents", "/api/v1/jobs/", "/api/v1/exams/", "/api/v1/me/exams", "/exams/"))
+            or path.rstrip("/") == "/documents"
+        )
+        if not (_needs_session(path) or protected or dashboard_page):
             return await call_next(request)
+
+        try:
+            if dashboard_page:
+                identity = await authenticate(request, allow_cookie=True)
+            else:
+                identity = await authenticate(request)
+        except ValueError:
+            identity = None
+            if not dashboard_page:
+                return _denied(401, "invalid_session")
+        except Exception:
+            return _denied(503, "authentication_unavailable")
+        if identity is None and dashboard_page:
+            destination = path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse("/sign-in.html?" + urlencode({"redirect_url": destination}), status_code=303)
+        if identity is None and protected:
+            return _denied(401, "authentication_required")
 
         cookie_name = config.SESSION_COOKIE_NAME
         raw_token = request.cookies.get(cookie_name)
         new_token: str | None = None
         try:
+            if dashboard_page or dashboard_api:
+                try:
+                    authorized = await is_dashboard_admin(identity)
+                except Exception:
+                    return _denied(503, "authentication_unavailable")
+                if not authorized:
+                    if dashboard_page:
+                        return FileResponse(
+                            Path(__file__).resolve().parents[2] / "FrontEnd" / "access-denied.html",
+                            status_code=403, headers={"Cache-Control": "no-store"},
+                        )
+                    return _denied(403, "access_denied")
+                request.state.dashboard_authorized = True
+            if protected or dashboard_page:
+                legal = account_status(identity.clerk_user_id)
+                if not legal["legal_accepted"]:
+                    if dashboard_page:
+                        destination = path + (f"?{request.url.query}" if request.url.query else "")
+                        return RedirectResponse("/legal-accept.html?" + urlencode({"redirect_url": destination}), status_code=303)
+                    return _denied(403, "legal_acceptance_required")
+                if upload and not legal["copyright_confirmed"]:
+                    return _denied(403, "copyright_confirmation_required")
+                if generation and not legal["ai_disclaimer_suppressed"] and request.headers.get("X-AI-Disclosure") != AI_VERSION:
+                    return _denied(403, "ai_disclosure_required")
+            if dashboard_page:
+                response = await call_next(request)
+                response.headers["Cache-Control"] = "no-store"
+                return response
             session = (
                 repositories.resolve_session(repositories.hash_session_token(raw_token))
                 if raw_token
@@ -55,19 +125,6 @@ class SessionMiddleware(BaseHTTPMiddleware):
             )
             if session is None:
                 session, new_token = _create_session()
-
-            try:
-                identity = await authenticate(request)
-            except ValueError:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid or expired authentication token"},
-                )
-            except Exception:
-                return JSONResponse(
-                    status_code=503,
-                    content={"detail": "Authentication service is temporarily unavailable"},
-                )
 
             current_owner = str(session["user_id"]) if session.get("user_id") else None
             if identity is None and current_owner is not None:
@@ -113,6 +170,8 @@ class SessionMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
         finally:
             reset_session_id(context_token)
+        if protected or path.startswith("/api/v1/me"):
+            response.headers["Cache-Control"] = "private, no-store"
 
         if getattr(request.state, "rotate_session_after_response", False):
             try:
@@ -151,3 +210,9 @@ def require_user_id(request: Request) -> str:
     if not user_id:
         raise HTTPException(status_code=401, detail="Authentication is required")
     return user_id
+
+
+def require_dashboard_access(request: Request) -> None:
+    require_user_id(request)
+    if not getattr(request.state, "dashboard_authorized", False):
+        raise HTTPException(status_code=403, detail="access_denied")
