@@ -7,13 +7,14 @@ services:
     ports:
       - "8000:8000"
     env_file:
-      - .env
+      - ${APP_ENV_FILE:-.env}
     environment:
       APP_ENV: ${APP_ENV:-local}
       HOST: 0.0.0.0
       PORT: 8000
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in .env to the canonical PostgreSQL instance}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL or DOCKER_DATABASE_URL}}
       CELERY_BROKER_URL: redis://redis:6379/0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       STORAGE_BACKEND: local
       LOCAL_STORAGE_ROOT: data/storage
       LMS_URL: http://host.docker.internal:1234
@@ -62,11 +63,12 @@ services:
       timeout: 10s
       retries: 3
     env_file:
-      - .env
+      - ${APP_ENV_FILE:-.env}
     environment:
       APP_ENV: ${APP_ENV:-local}
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in .env to the canonical PostgreSQL instance}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL or DOCKER_DATABASE_URL}}
       CELERY_BROKER_URL: redis://redis:6379/0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       STORAGE_BACKEND: local
       LOCAL_STORAGE_ROOT: data/storage
       LMS_URL: http://host.docker.internal:1234
@@ -124,27 +126,42 @@ services:
     healthcheck:
       disable: true
     env_file:
-      - .env
+      - ${APP_ENV_FILE:-.env}
     environment:
-      DATABASE_URL: ${DOCKER_DATABASE_URL:?Set DOCKER_DATABASE_URL in .env to the canonical PostgreSQL instance}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-${DATABASE_URL:?Set DATABASE_URL or DOCKER_DATABASE_URL}}
     restart: "no"
 
   redis:
     image: redis:7.4-alpine
     container_name: genexam-redis
-    command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -ec
+      - |
+        if [ -z "$$REDIS_PASSWORD" ]; then
+          if [ "$$APP_ENV" = production ]; then
+            echo "REDIS_PASSWORD is required in production" >&2
+            exit 1
+          fi
+          exec docker-entrypoint.sh redis-server --appendonly yes
+        fi
+        hash=$$(printf '%s' "$$REDIS_PASSWORD" | sha256sum)
+        config=$$(mktemp)
+        printf 'appendonly yes\nuser default on #%s ~* &* +@all\n' "$${hash%% *}" > "$$config"
+        chown redis:redis "$$config"
+        exec docker-entrypoint.sh redis-server "$$config"
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -qx PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
     restart: unless-stopped
 
 volumes:
-  postgres-data:
   huggingface-cache:
   redis-data:

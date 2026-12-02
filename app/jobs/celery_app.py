@@ -17,6 +17,10 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
+    # Celery gives CELERY_BROKER_URL from the environment precedence over the
+    # constructor value. Use the resolved URL for both directions.
+    broker_read_url=config.CELERY_BROKER_URL,
+    broker_write_url=config.CELERY_BROKER_URL,
     result_backend=None,
     task_always_eager=config.CELERY_TASK_ALWAYS_EAGER,
     task_eager_propagates=True,

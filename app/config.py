@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from dotenv import load_dotenv
 
@@ -309,7 +309,17 @@ CLERK_AUTHORIZED_PARTIES: tuple[str, ...] = tuple(
 
 # Celery/Redis local job queue.  Azure Service Bus will replace this transport
 # at deployment time; application messages contain only a job id.
-CELERY_BROKER_URL: str = _env("CELERY_BROKER_URL", "redis://localhost:6379/0") or "redis://localhost:6379/0"
+def _redis_broker_url(url: str, password: str | None) -> str:
+    parsed = urlparse(url)
+    if password and parsed.scheme in {"redis", "rediss"} and parsed.username is None and parsed.password is None:
+        return parsed._replace(netloc=f":{quote(password, safe='')}@{parsed.netloc}").geturl()
+    return url
+
+
+CELERY_BROKER_URL: str = _redis_broker_url(
+    _env("CELERY_BROKER_URL", "redis://localhost:6379/0") or "redis://localhost:6379/0",
+    _env("REDIS_PASSWORD"),
+)
 CELERY_RESULT_BACKEND: str = _env("CELERY_RESULT_BACKEND", "redis://localhost:6379/1") or "redis://localhost:6379/1"
 CELERY_TASK_ALWAYS_EAGER: bool = _env_bool("CELERY_TASK_ALWAYS_EAGER", False)
 ENABLE_LEGACY_SYNC_API: bool = _env_bool("ENABLE_LEGACY_SYNC_API", False)
@@ -490,8 +500,14 @@ def validate_runtime_config() -> None:
         problems.append("SESSION_COOKIE_NAME must use the __Host- prefix")
     if SESSION_COOKIE_SAMESITE == "none":
         problems.append("SameSite=None is disabled until explicit CSRF protection is configured")
-    if LLM_PROVIDER == "deepseek" and placeholder(DEEPSEEK_API_KEY):
-        problems.append("DEEPSEEK_API_KEY is required for the DeepSeek provider")
+    # Production question-type and review routes use both providers regardless of the default.
+    if placeholder(DEEPSEEK_API_KEY):
+        problems.append("DEEPSEEK_API_KEY is required for routed generation and Catalog compilation")
+    if placeholder(OPENAI_API_KEY):
+        problems.append("OPENAI_API_KEY is required for routed generation and review")
+    broker = urlparse(CELERY_BROKER_URL)
+    if broker.scheme not in {"redis", "rediss"} or placeholder(broker.password):
+        problems.append("CELERY_BROKER_URL requires Redis authentication in production. Set REDIS_PASSWORD or a broker URL with credentials")
     if placeholder(LLAMA_PARSE_API):
         problems.append("LLAMA_PARSE_API is required")
     if placeholder(METRICS_TOKEN) or len(METRICS_TOKEN or "") < 24:
