@@ -181,6 +181,11 @@ def claim_session(session_id: str, user_id: str) -> dict[str, Any]:
             )
             claimed = cursor.fetchone()
             cursor.execute(
+                """UPDATE documents SET user_id = %s
+                   WHERE session_id = %s AND user_id IS NULL""",
+                (user_id, session_id),
+            )
+            cursor.execute(
                 """UPDATE exams SET user_id = %s
                    WHERE session_id = %s AND user_id IS NULL""",
                 (user_id, session_id),
@@ -266,12 +271,12 @@ def create_document_with_job(
                 _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion")
             cursor.execute(
                 """INSERT INTO documents (
-                       id, session_id, status, original_filename, media_type,
+                       id, session_id, user_id, status, original_filename, media_type,
                        size_bytes, sha256, source_storage_key
-                   ) VALUES (%s, %s, 'queued', %s, %s, %s, %s, %s)
+                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s)
                    RETURNING *""",
                 (
-                    document_id, session_id, filename, media_type, size_bytes,
+                    document_id, session_id, user_id, filename, media_type, size_bytes,
                     sha256, source_storage_key,
                 ),
             )
@@ -342,12 +347,12 @@ def create_document_with_job_idempotent(
                 _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion")
             cursor.execute(
                 """INSERT INTO documents (
-                       id, session_id, status, original_filename, media_type,
+                       id, session_id, user_id, status, original_filename, media_type,
                        size_bytes, sha256, source_storage_key
-                   ) VALUES (%s, %s, 'queued', %s, %s, %s, %s, %s)
+                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s)
                    RETURNING *""",
                 (
-                    document_id, session_id, filename, media_type, size_bytes,
+                    document_id, session_id, user_id, filename, media_type, size_bytes,
                     sha256, source_storage_key,
                 ),
             )
@@ -388,7 +393,7 @@ def list_documents_for_session(
                               original_filename AS filename, size_bytes, stats,
                               error_code, error_message, created_at, updated_at
                        FROM documents
-                       WHERE session_id = %s AND status <> 'deleted'
+                       WHERE session_id = %s AND user_id IS NULL AND status <> 'deleted'
                        ORDER BY created_at DESC""",
                     (session_id,),
                 )
@@ -399,10 +404,7 @@ def list_documents_for_session(
                           updated_at
                    FROM documents d
                    WHERE d.status <> 'deleted' AND (
-                       d.session_id = %s OR EXISTS (
-                           SELECT 1 FROM sessions s
-                           WHERE s.id = d.session_id AND s.user_id = %s
-                       )
+                       (d.user_id IS NULL AND d.session_id = %s) OR d.user_id = %s
                    ) ORDER BY d.created_at DESC""",
                 (session_id, user_id),
             )
@@ -417,7 +419,7 @@ def get_document_for_session(
             if user_id is None:
                 cursor.execute(
                     """SELECT * FROM documents
-                       WHERE id = %s AND session_id = %s AND status <> 'deleted'""",
+                       WHERE id = %s AND session_id = %s AND user_id IS NULL AND status <> 'deleted'""",
                     (document_id, session_id),
                 )
                 row = cursor.fetchone()
@@ -427,10 +429,7 @@ def get_document_for_session(
             cursor.execute(
                 """SELECT d.* FROM documents d
                    WHERE d.id = %s AND d.status <> 'deleted' AND (
-                       d.session_id = %s OR EXISTS (
-                           SELECT 1 FROM sessions s
-                           WHERE s.id = d.session_id AND s.user_id = %s
-                       )
+                       (d.user_id IS NULL AND d.session_id = %s) OR d.user_id = %s
                    )""",
                 (document_id, session_id, user_id),
             )
@@ -514,24 +513,13 @@ def create_generation_job(
                     result = dict(existing)
                     result["_idempotency_reused"] = True
                     return result
-            if user_id is None:
-                cursor.execute(
-                    """SELECT status FROM documents
-                       WHERE id = %s AND session_id = %s AND status <> 'deleted'""",
-                    (document_id, session_id),
-                )
-            else:
-                cursor.execute(
-                    """SELECT d.status FROM documents d
-                       WHERE d.id = %s AND d.status <> 'deleted' AND (
-                           d.session_id = %s OR EXISTS (
-                               SELECT 1 FROM sessions owner_session
-                               WHERE owner_session.id = d.session_id
-                                 AND owner_session.user_id = %s
-                           )
-                       )""",
-                    (document_id, session_id, user_id),
-                )
+            cursor.execute(
+                """SELECT status FROM documents
+                   WHERE id = %s AND status <> 'deleted'
+                     AND (user_id = %s OR (user_id IS NULL AND session_id = %s))
+                   FOR UPDATE""",
+                (document_id, user_id, session_id),
+            )
             document = cursor.fetchone()
             if document is None:
                 raise ResourceNotFound("Document not found")
@@ -1454,28 +1442,31 @@ def list_exams_for_user(user_id: str, limit: int = 100) -> list[dict[str, Any]]:
 def cleanup_document_candidates(
     *, abandoned_after_seconds: int, limit: int
 ) -> list[dict[str, Any]]:
-    """Return expired-session or abandoned documents without deleting exams."""
+    """Fence abandoned assets before deleting their document-local data."""
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                """SELECT d.id, d.session_id, d.source_storage_key,
-                          d.structure_storage_key, d.active_index_job_id,
-                          EXISTS(SELECT 1 FROM exams e WHERE e.document_id = d.id)
-                              AS has_exam
-                   FROM documents d
-                   JOIN sessions s ON s.id = d.session_id
-                   WHERE d.status <> 'deleted'
-                     AND (
-                         s.expires_at <= CURRENT_TIMESTAMP
-                         OR (
-                             d.status IN ('uploading', 'queued', 'processing', 'failed')
-                             AND d.updated_at < CURRENT_TIMESTAMP
-                                 - (%s * INTERVAL '1 second')
+                """WITH candidates AS (
+                       SELECT d.id FROM documents d
+                       LEFT JOIN sessions s ON s.id = d.session_id
+                       WHERE d.status <> 'deleted'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM jobs j WHERE j.document_id = d.id
+                             AND j.status IN ('queued', 'running', 'retrying')
                          )
-                     )
-                   ORDER BY d.updated_at
-                   FOR UPDATE OF d SKIP LOCKED
-                   LIMIT %s""",
+                         AND (
+                             (d.user_id IS NULL AND
+                              (s.id IS NULL OR s.expires_at <= CURRENT_TIMESTAMP))
+                             OR (d.status IN ('uploading', 'queued', 'processing', 'failed', 'cancelled')
+                                  AND d.updated_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 second'))
+                         )
+                       ORDER BY d.updated_at
+                       FOR UPDATE OF d SKIP LOCKED
+                       LIMIT %s
+                   )
+                   UPDATE documents d SET status = 'deleted', updated_at = CURRENT_TIMESTAMP
+                   FROM candidates c WHERE d.id = c.id
+                   RETURNING d.id, d.session_id, d.source_storage_key""",
                 (abandoned_after_seconds, limit),
             )
             rows = [dict(row) for row in cursor.fetchall()]
@@ -1506,13 +1497,21 @@ def cleanup_database_records(*, terminal_job_days: int) -> dict[str, int]:
             cursor.execute(
                 """DELETE FROM jobs j
                    WHERE j.status IN ('completed', 'failed', 'cancelled')
-                     AND j.finished_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')""",
+                     AND j.finished_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM documents d WHERE d.active_index_job_id = j.id
+                         AND d.status = 'ready'
+                     )""",
                 (terminal_job_days,),
             )
             jobs = cursor.rowcount
             cursor.execute(
                 """DELETE FROM sessions s
-                   WHERE s.expires_at <= CURRENT_TIMESTAMP"""
+                   WHERE s.expires_at <= CURRENT_TIMESTAMP
+                     AND NOT EXISTS (
+                         SELECT 1 FROM jobs j WHERE j.session_id = s.id
+                         AND j.status IN ('queued', 'running', 'retrying')
+                     )"""
             )
             sessions = cursor.rowcount
         conn.commit()

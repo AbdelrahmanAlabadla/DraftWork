@@ -118,7 +118,7 @@ def test_cleanup_removes_assets_but_does_not_delete_saved_exam(monkeypatch):
         "cleanup_document_candidates",
         lambda **kwargs: [{
             "id": "d1", "session_id": "s1", "has_exam": True,
-            "source_storage_key": "source", "structure_storage_key": "structure",
+            "source_storage_key": "sessions/s1/documents/d1/source.pdf", "structure_storage_key": "structure",
             "active_index_job_id": "j1",
         }],
     )
@@ -136,7 +136,7 @@ def test_cleanup_removes_assets_but_does_not_delete_saved_exam(monkeypatch):
     result = cleanup.run_cleanup()
 
     assert result["documents"] == 1
-    assert ("mark", "d1") in calls
+    assert ("storage", "sessions/s1/documents/d1") in calls
     assert all(kind != "exam" for kind, _ in calls)
 
 

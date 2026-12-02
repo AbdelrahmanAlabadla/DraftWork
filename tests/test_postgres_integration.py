@@ -173,6 +173,7 @@ def test_clerk_session_claim_preserves_exam_across_session_deletion():
                 "DELETE FROM sessions WHERE user_id = %s OR id = %s",
                 (user_id, session_id),
             )
+            connection.execute("DELETE FROM documents WHERE user_id = %s", (user_id,))
             connection.execute("DELETE FROM users WHERE id = %s", (user_id,))
             connection.commit()
 

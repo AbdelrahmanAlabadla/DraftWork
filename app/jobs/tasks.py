@@ -612,8 +612,8 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
                     int(request_data["num_models"]),
                     list(request_data["child_ids"]),
                     str(request_data["difficulty"]),
-                    session_id=str(job["session_id"]),
-                    index_job_id=str(document["active_index_job_id"]),
+                    session_id=str(document["session_id"]) if document.get("session_id") else None,
+                    index_job_id=str(document["active_index_job_id"]) if document.get("active_index_job_id") else None,
                     processed_document_key=str(
                         (document.get("stats") or {}).get("processed_document_key") or ""
                     ) or None,
