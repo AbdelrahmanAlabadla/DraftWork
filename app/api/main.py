@@ -77,6 +77,12 @@ if _FRONTEND_DIR.exists():
 
 @app.middleware("http")
 async def request_logging(request: Request, call_next):
+    # A shared local mount keeps admission closed across candidate restarts.
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+        Path(config.LOCAL_STORAGE_ROOT).parent / ".deployment-maintenance"
+    ).exists():
+        return JSONResponse({"detail": "Deployment in progress. Try again shortly."},
+                            status_code=503, headers={"Retry-After": "60"})
     supplied_request_id = request.headers.get("X-Request-ID", "")
     request_id = (
         supplied_request_id

@@ -1,5 +1,6 @@
 services:
   app:
+    image: ${GENEXAM_API_IMAGE:-genexam-app:latest}
     build:
       context: .
     container_name: genexam-app
@@ -51,6 +52,7 @@ services:
     restart: unless-stopped
 
   worker:
+    image: ${GENEXAM_WORKER_IMAGE:-genexam-worker:latest}
     gpus: all
     build:
       context: .
