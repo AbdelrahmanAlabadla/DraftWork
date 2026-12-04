@@ -38,6 +38,7 @@ def _clear_exam_store(monkeypatch):
     session = {"id": "session-test", "user_id": "user-test"}
     monkeypatch.setattr("app.api.session_middleware.repositories.create_session", lambda _token: session)
     monkeypatch.setattr("app.api.session_middleware.repositories.resolve_session", lambda _token: session)
+    monkeypatch.setattr("app.api.job_routes._exam_for_actor", lambda exam_id, *_: exam_store.get_exam(exam_id))
     exam_store.clear()
     yield
     exam_store.clear()
@@ -87,11 +88,11 @@ def test_document_export_filename_sanitizes_metadata_without_ids():
 
 def test_single_model_pdf_export_is_zip_with_exam_and_answers():
     exam_id = exam_store.save_exam([_model(1)], metadata={})
-    response = client.post(f"/exams/{exam_id}/export/pdf")
+    response = client.post(f"/api/v1/exams/{exam_id}/export/pdf")
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/zip"
-    assert "SmartExam_Export.zip" in response.headers["content-disposition"]
+    assert "DraftWork_Export.zip" in response.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         assert archive.namelist() == ["Exam_Model_1.pdf", "Answers_Exam_Model_1.pdf"]
         assert all(archive.read(name).startswith(b"%PDF") for name in archive.namelist())
@@ -103,7 +104,7 @@ def test_multi_model_docx_export_contains_only_selected_models():
         metadata={"exam_title": "Biology Midterm", "class_name": "Grade 10"},
     )
     response = client.post(
-        f"/exams/{exam_id}/export/docx", json={"model_numbers": [1, 2]}
+        f"/api/v1/exams/{exam_id}/export/docx", json={"model_numbers": [1, 2]}
     )
 
     assert response.status_code == 200
@@ -120,7 +121,7 @@ def test_multi_model_docx_export_contains_only_selected_models():
 def test_selecting_only_model_two_still_returns_exam_and_answer_zip():
     exam_id = exam_store.save_exam([_model(1), _model(2), _model(3)], metadata={})
     response = client.post(
-        f"/exams/{exam_id}/export/pdf", json={"model_numbers": [2]}
+        f"/api/v1/exams/{exam_id}/export/pdf", json={"model_numbers": [2]}
     )
 
     assert response.status_code == 200
@@ -134,13 +135,13 @@ def test_selecting_only_model_two_still_returns_exam_and_answer_zip():
 def test_document_export_rejects_empty_duplicate_and_unknown_selections():
     exam_id = exam_store.save_exam([_model(1), _model(2)])
     assert client.post(
-        f"/exams/{exam_id}/export/pdf", json={"model_numbers": []}
+        f"/api/v1/exams/{exam_id}/export/pdf", json={"model_numbers": []}
     ).status_code == 400
     assert client.post(
-        f"/exams/{exam_id}/export/pdf", json={"model_numbers": [1, 1]}
+        f"/api/v1/exams/{exam_id}/export/pdf", json={"model_numbers": [1, 1]}
     ).status_code == 400
     assert client.post(
-        f"/exams/{exam_id}/export/pdf", json={"model_numbers": [3]}
+        f"/api/v1/exams/{exam_id}/export/pdf", json={"model_numbers": [3]}
     ).status_code == 400
 
 

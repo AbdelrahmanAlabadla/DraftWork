@@ -17,7 +17,6 @@ from starlette.responses import JSONResponse
 
 from app import config
 from app import db
-from app.api.export_routes import router as export_router
 from app.api.auth_routes import router as auth_router
 from app.api.evaluation_routes import router as evaluation_router
 from app.api.job_routes import router as job_router
@@ -34,7 +33,7 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # The API stays lightweight; Celery workers own model warmup and GPU use.
+    # The API delegates long-running processing to Celery workers.
     config.validate_runtime_config()
     db.open_pool(wait=True)
     try:
@@ -44,7 +43,7 @@ async def lifespan(_app: FastAPI):
         db.close_pool()
 
 app = FastAPI(
-    title="ExamGen AI",
+    title="DraftWork",
     description="Exam Generator V1 — API-first backend. Upload a PDF, then generate exams "
     "(MCQ / True-False / Why) grounded in the uploaded document.",
     version="1.0.0",
@@ -64,7 +63,6 @@ if config.IS_PRODUCTION:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(config.ALLOWED_HOSTS))
 
 app.include_router(router)
-app.include_router(export_router)
 app.include_router(job_router)
 app.include_router(auth_router)
 app.include_router(evaluation_router)
@@ -238,7 +236,7 @@ async def validation_error_handler(
 @app.get("/")
 def root() -> dict[str, object]:
     return {
-        "service": "ExamGen AI",
+        "service": "DraftWork",
         "docs": "/docs",
         "endpoints": [
             "POST /api/v1/documents",

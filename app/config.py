@@ -248,7 +248,6 @@ MAX_DUPLICATE_REPLACEMENT_ATTEMPTS_PER_SLOT: int = max(
 )
 
 UPLOAD_DIR: str = _env("UPLOAD_DIR", "data/uploads") or "data/uploads"
-REGISTRY_FILE: str = _env("REGISTRY_FILE", "data/documents.json") or "data/documents.json"
 LEGACY_EXAM_DIR: str = _env("LEGACY_EXAM_DIR", "data/legacy_exams") or "data/legacy_exams"
 
 # Durable application state and replaceable file storage.  The local backend is
@@ -297,7 +296,6 @@ CELERY_BROKER_URL: str = _redis_broker_url(
 )
 CELERY_RESULT_BACKEND: str = _env("CELERY_RESULT_BACKEND", "redis://localhost:6379/1") or "redis://localhost:6379/1"
 CELERY_TASK_ALWAYS_EAGER: bool = _env_bool("CELERY_TASK_ALWAYS_EAGER", False)
-ENABLE_LEGACY_SYNC_API: bool = _env_bool("ENABLE_LEGACY_SYNC_API", False)
 
 # Agreed server-side limits.  Token-accounting limits intentionally remain TBD.
 MAX_UPLOAD_BYTES: int = max(1, int(_env("MAX_UPLOAD_BYTES", "104857600") or "104857600"))
@@ -466,8 +464,6 @@ def validate_runtime_config() -> None:
         problems.append("SESSION_HASH_PEPPER must be a non-placeholder secret")
     if not DATABASE_URL:
         problems.append("DATABASE_URL is required")
-    if ENABLE_LEGACY_SYNC_API:
-        problems.append("ENABLE_LEGACY_SYNC_API must be false")
     if not REQUIRE_IDEMPOTENCY_KEY:
         problems.append("REQUIRE_IDEMPOTENCY_KEY must be true")
     if not CORS_ALLOW_ORIGINS:

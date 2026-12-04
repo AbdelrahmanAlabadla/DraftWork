@@ -11,31 +11,18 @@ import asyncio
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.api import exam_store
 from app.exports.common import document_export_filenames
-from app.exports.docx_exporter import render_answers_docx, render_exam_docx
 from app.exports.html_pdf import render_answers_pdf, render_exam_pdf
-from app.logging_conf import get_logger, set_request_id
 
-logger = get_logger("EXPORT")
-
-router = APIRouter(prefix="/exams/{exam_id}/export", tags=["export"])
 
 
 class DocumentExportRequest(BaseModel):
     """Optional model selection for downloadable document archives."""
     model_numbers: list[int] | None = None
-
-
-def _load_record(exam_id: str) -> dict:
-    try:
-        return exam_store.get_exam(exam_id)
-    except exam_store.ExamNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
 
 
 def _selected_models(
@@ -115,37 +102,6 @@ def _zip_response(content: bytes) -> StreamingResponse:
         io.BytesIO(content),
         media_type="application/zip",
         headers={
-            "Content-Disposition": 'attachment; filename="SmartExam_Export.zip"'
+            "Content-Disposition": 'attachment; filename="DraftWork_Export.zip"'
         },
     )
-
-
-@router.post("/pdf")
-async def export_pdf(
-    exam_id: str, body: DocumentExportRequest | None = None
-) -> StreamingResponse:
-    record = _load_record(exam_id)
-    selected = _selected_models(record, body)
-    set_request_id(exam_id)
-    try:
-        archive = await _pdf_document_archive(record, selected)
-    except Exception as exc:
-        logger.error("PDF export failed | exam_id=%s | exc=%s", exam_id, exc, exc_info=True)
-        raise HTTPException(status_code=500, detail="PDF export failed")
-    return _zip_response(archive)
-
-@router.post("/docx")
-def export_docx(
-    exam_id: str, body: DocumentExportRequest | None = None
-) -> StreamingResponse:
-    record = _load_record(exam_id)
-    selected = _selected_models(record, body)
-    set_request_id(exam_id)
-    try:
-        archive = _document_archive(
-            record, selected, "docx", render_exam_docx, render_answers_docx
-        )
-    except Exception as exc:
-        logger.error("DOCX export failed | exam_id=%s | exc=%s", exam_id, exc, exc_info=True)
-        raise HTTPException(status_code=500, detail="DOCX export failed")
-    return _zip_response(archive)

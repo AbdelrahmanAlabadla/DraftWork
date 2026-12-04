@@ -3,7 +3,7 @@ import { BASE } from "./api.js";
 import { authHeaders } from "./auth.js";
 import { localizedError, t } from "./i18n.js";
 
-const EXPORT_ARCHIVE_NAME = "SmartExam_Export.zip";
+const EXPORT_ARCHIVE_NAME = "DraftWork_Export.zip";
 let pendingDocumentKind = null;
 
 function setStatus(type, msg) {

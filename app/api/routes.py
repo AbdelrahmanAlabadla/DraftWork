@@ -1,28 +1,19 @@
 from __future__ import annotations
 
-import time
-import uuid
 import secrets
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api import storage as registry
 from app.api import evaluation_store, repositories
 from app.api.session_middleware import require_dashboard_access
 from app import db
 from app.config import (
     CELERY_BROKER_URL,
-    MAX_UPLOAD_BYTES,
-    UPLOAD_DIR,
 )
-from app.logging_conf import get_logger, set_request_id
-from app.offline.pipeline import PipelineError, run_pipeline
-from app.offline.structure_store import load_structure
+from app.logging_conf import get_logger
 from app.file_storage import get_file_storage
 from app.metrics import (
     collect_runtime_metrics,
@@ -32,7 +23,6 @@ from app.metrics import (
     replace_gauges,
 )
 from app import config
-from app.file_validation import InvalidPdfError, validate_pdf
 
 logger = get_logger("API")
 
@@ -204,100 +194,3 @@ def health() -> JSONResponse:
 
     statuses["status"] = "ok" if all(v == "ok" for v in statuses.values()) else "degraded"
     return JSONResponse(status_code=200 if statuses["status"] == "ok" else 503, content=statuses)
-
-
-@router.get("/documents")
-def documents() -> dict[str, Any]:
-    return {"documents": registry.list_documents()}
-
-
-@router.post("/upload")
-async def upload(file: UploadFile = File(...)) -> dict[str, Any]:
-    document_id = str(uuid.uuid4())
-    set_request_id(document_id)
-
-    filename = Path(file.filename or "upload").name
-    logger.info(
-        "Upload started | document_id=%s | file=%s | size=%d",
-        document_id,
-        filename,
-        file.size or 0,
-    )
-    t0 = time.perf_counter()
-
-    if not filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported in V1")
-    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="PDF exceeds the 100 MB limit")
-
-    upload_dir = Path(UPLOAD_DIR)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = upload_dir / f"{document_id}.pdf"
-
-    size_bytes = 0
-    with dest.open("wb") as output:
-        while True:
-            chunk = await file.read(1024 * 1024)
-            if not chunk:
-                break
-            size_bytes += len(chunk)
-            if size_bytes > MAX_UPLOAD_BYTES:
-                output.close()
-                dest.unlink(missing_ok=True)
-                raise HTTPException(status_code=413, detail="PDF exceeds the 100 MB limit")
-            output.write(chunk)
-
-    try:
-        validate_pdf(dest)
-        summary = run_pipeline(dest, document_id)
-    except InvalidPdfError as exc:
-        dest.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail=str(exc))
-    except PipelineError as exc:
-        logger.warning(
-            "Upload indexing failed | document_id=%s | error=%s",
-            document_id,
-            type(exc).__name__,
-        )
-        raise HTTPException(status_code=500, detail="Document indexing failed")
-    except Exception as exc:
-        logger.error(
-            "Upload failed | document_id=%s | exc=%s: %s",
-            document_id,
-            type(exc).__name__,
-            exc,
-            exc_info=True,
-        )
-        raise HTTPException(status_code=500, detail="Document indexing failed")
-
-    elapsed = time.perf_counter() - t0
-    metadata = {
-        "document_id": document_id,
-        "filename": filename,
-        "size_bytes": file.size or size_bytes,
-        "uploaded_at": datetime.now(timezone.utc).isoformat(),
-        "stats": summary,
-    }
-    registry.register_document(document_id, metadata)
-
-    logger.info(
-        "Upload completed | document_id=%s | file=%s | time=%.2fs",
-        document_id,
-        filename,
-        elapsed,
-    )
-    return {
-        "document_id": document_id,
-        "message": f"File '{filename}' indexed successfully.",
-        "stats": summary,
-        "structure": load_structure(document_id),
-    }
-
-
-@router.post("/generate", include_in_schema=False)
-def generate(_body: GenerateRequest) -> dict[str, Any]:
-    """Retired synchronous endpoint; online generation runs through exam jobs."""
-    raise HTTPException(
-        status_code=410,
-        detail="Synchronous generation was retired. Use POST /documents/{document_id}/exam-jobs.",
-    )
