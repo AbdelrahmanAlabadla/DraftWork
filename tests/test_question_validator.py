@@ -609,7 +609,6 @@ def test_repair_exam_pins_deepseek_flash_without_pro_config(monkeypatch):
 
     assert result["repaired_ids"] == [qid]
     assert created == [{
-        "local_reasoning": val.REPAIR_REASONING,
         "deepseek_model": "deepseek-flash",
         "stage": "answer_repairer",
     }]

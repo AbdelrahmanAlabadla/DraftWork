@@ -42,31 +42,13 @@ PDF_CHROMIUM_EXECUTABLE: str | None = _env("PDF_CHROMIUM_EXECUTABLE") or None
 
 LLAMA_PARSE_API: str | None = _env("LLAMA_PARSE_API")
 
-# Base URL of the LM Studio server (native REST API /api/v1/chat is used).
-# A trailing /v1 (OpenAI-compatible form) is tolerated and stripped.
-LMS_URL: str = _env("LMS_URL", "http://127.0.0.1:1234") or "http://127.0.0.1:1234"
-LMS_MODEL: str = _env("LMS_MODEL", "qwen/qwen3-8b") or "qwen/qwen3-8b"
-# Bearer token sent as Authorization header for OpenAI-compatible endpoints
-# (OpenCode Zen). Empty means no auth header (local servers).
-LMS_API_KEY: str | None = _env("LMS_API_KEY") or None
-# Reasoning setting for chat calls ("off"|"low"|"medium"|"high"|"on"). We default
-# to "off" so reasoning-capable models don't burn output tokens on hidden
-# reasoning content that this pipeline discards anyway.
-LMS_REASONING: str = _env("LMS_REASONING", "off") or "off"
-
-# LLM backend selection. "local" preserves the existing LM Studio behavior;
-# "deepseek" uses the separate DeepSeek API client.
-LLM_PROVIDER: str = (_env("LLM_PROVIDER", "local") or "local").lower()
-if LLM_PROVIDER not in {"local", "deepseek"}:
-    raise ValueError("LLM_PROVIDER must be either 'local' or 'deepseek'")
-
 DEEPSEEK_API_KEY: str | None = _env("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL: str = (
     _env("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
     or "https://api.deepseek.com"
 )
 DEEPSEEK_MODEL: str = _env("DEEPSEEK_MODEL", "deepseek-flash") or "deepseek-flash"
-if LLM_PROVIDER == "deepseek" and DEEPSEEK_MODEL not in {"deepseek-flash", "deepseek-v4-pro"}:
+if DEEPSEEK_MODEL not in {"deepseek-flash", "deepseek-v4-pro"}:
     raise ValueError("DEEPSEEK_MODEL must be 'deepseek-flash' or 'deepseek-v4-pro'")
 DEEPSEEK_CONCURRENCY_LIMIT: int = max(
     1, min(50, int(_env("DEEPSEEK_CONCURRENCY_LIMIT", "50") or "50"))
@@ -115,8 +97,7 @@ if STEM_QUANTITATIVE_REASONING_EFFORT not in {"medium", "high"}:
     raise ValueError(
         "STEM_QUANTITATIVE_REASONING_EFFORT must be 'medium' or 'high'"
     )
-ACTIVE_LLM_MODEL: str = DEEPSEEK_MODEL if LLM_PROVIDER == "deepseek" else LMS_MODEL
-# Keep validator requests small enough that local models reliably return one
+# Keep validator requests small enough that hosted models reliably return one
 # verdict per question.  Missing IDs are retried once in an even smaller request.
 VALIDATOR_BATCH_SIZE: int = max(
     1, min(4, int(_env("VALIDATOR_BATCH_SIZE", "4") or "4"))
@@ -218,12 +199,6 @@ DUPLICATE_VALIDATOR_BATCH_SIZE: int = max(
 LLM_JOB_CONCURRENCY_LIMIT: int = max(
     1, min(64, int(_env("LLM_JOB_CONCURRENCY_LIMIT", "50") or "50"))
 )
-TITLE_MODEL: str = _env("TITLE_MODEL", "mistralai/mistral-7b-instruct-v0.3") or "mistralai/mistral-7b-instruct-v0.3"
-# Base URL used ONLY by the title-generation client (section/subsection
-# naming). Defaults to the local LM Studio OpenAI-compatible endpoint so
-# titles can use a different served model than the main pipeline.
-TITLE_LMS_URL: str = _env("TITLE_LMS_URL", "http://127.0.0.1:1234/v1") or "http://127.0.0.1:1234/v1"
-
 EMBEDDING_MODEL: str = _env("EMBEDDING_MODEL", "BAAI/bge-m3") or "BAAI/bge-m3"
 EMBEDDING_DIM: int = int(_env("EMBEDDING_DIM", "1024") or "1024")
 OPENROUTER_API_KEY: str = (_env("OPENROUTER_API_KEY", "") or "").strip()

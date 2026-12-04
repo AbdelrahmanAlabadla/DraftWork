@@ -130,7 +130,7 @@ class DeepSeekClient:
     def __init__(self, *, model: str | None = None) -> None:
         if not DEEPSEEK_API_KEY:
             raise DeepSeekConfigurationError(
-                "DEEPSEEK_API_KEY is required when LLM_PROVIDER=deepseek"
+                "DEEPSEEK_API_KEY is required for DeepSeek-routed requests"
             )
         self.url = DEEPSEEK_BASE_URL.rstrip("/")
         self.model = str(model or DEEPSEEK_MODEL)

@@ -93,7 +93,7 @@ FUNDAMENTAL_ASSIGNMENT_FAILURES = frozenset({
 VALIDATOR_TEMPERATURE = 0.1
 # Some served models (e.g. qwen/qwen3-8b) only support reasoning 'off'/'on'.
 # 'off' keeps the call fast and non-creative while still producing verdicts.
-VALIDATOR_REASONING = "on"
+
 
 VALIDATION_SCHEMA_VERSION = "validator-verdict-v3"
 GENERAL_VALIDATOR_MAX_TOKENS = 100_000
@@ -101,7 +101,7 @@ STEM_QUANTITATIVE_VALIDATOR_MAX_TOKENS = 12_000
 VALIDATOR_MAX_TOKENS = GENERAL_VALIDATOR_MAX_TOKENS
 
 REPAIR_TEMPERATURE = 0.1
-REPAIR_REASONING = "off"
+
 REPAIR_MAX_TOKENS = 12000
 
 TASK_REPLACEMENT_FAILURES: frozenset[str] = frozenset({

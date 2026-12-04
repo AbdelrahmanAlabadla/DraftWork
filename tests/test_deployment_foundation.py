@@ -23,7 +23,6 @@ from tests.auth_fakes import stub_signed_in
 
 def test_production_requires_both_routed_providers_and_redis_auth(monkeypatch):
     monkeypatch.setattr(config, "IS_PRODUCTION", True)
-    monkeypatch.setattr(config, "LLM_PROVIDER", "local")
     monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "replace_at_deployment")
     monkeypatch.setattr(config, "OPENAI_API_KEY", None)
     monkeypatch.setattr(config, "OPENROUTER_API_KEY", "")

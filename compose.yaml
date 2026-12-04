@@ -18,9 +18,6 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       STORAGE_BACKEND: local
       LOCAL_STORAGE_ROOT: data/storage
-      LMS_URL: http://host.docker.internal:1234
-      TITLE_LMS_URL: http://host.docker.internal:1234/v1
-      LLM_PROVIDER: ${LLM_PROVIDER:-local}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
@@ -72,9 +69,6 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       STORAGE_BACKEND: local
       LOCAL_STORAGE_ROOT: data/storage
-      LMS_URL: http://host.docker.internal:1234
-      TITLE_LMS_URL: http://host.docker.internal:1234/v1
-      LLM_PROVIDER: ${LLM_PROVIDER:-local}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}

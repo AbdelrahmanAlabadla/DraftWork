@@ -4,6 +4,8 @@ import socket
 import ipaddress
 from urllib.parse import urlparse
 
+import httpx
+
 
 class UnmockedProviderCall(BaseException):
     pass
@@ -21,7 +23,6 @@ def _blocked(provider: str, detail: str = "") -> UnmockedProviderCall:
 def install(monkeypatch) -> None:
     """Fail closed at concrete provider and network boundaries for every test."""
     from app import config
-    from app.llm.client import LMStudioClient
     from app.llm.deepseek import DeepSeekClient
 
     def deny_async(provider: str):
@@ -35,12 +36,11 @@ def install(monkeypatch) -> None:
         DeepSeekClient, "_sdk_request", deny_async("hosted LLM provider")
     )
 
-    provider_hosts = {"api.deepseek.com", "api.openai.com"}
+    provider_hosts = {"api.deepseek.com", "api.openai.com", "openrouter.ai"}
     provider_endpoints: set[tuple[str, int | None]] = set()
     for raw in (
         getattr(config, "DEEPSEEK_BASE_URL", ""),
         getattr(config, "OPENAI_BASE_URL", ""),
-        getattr(config, "LMS_URL", ""),
     ):
         parsed = urlparse(str(raw or ""))
         if parsed.hostname:
@@ -86,3 +86,12 @@ def install(monkeypatch) -> None:
         return original_request(session, method, url, *args, **kwargs)
 
     monkeypatch.setattr(requests.sessions.Session, "request", guarded_request)
+
+    real_transport_request = httpx.HTTPTransport.handle_request
+
+    def guarded_transport_request(transport, request):
+        if request.url.host == "openrouter.ai":
+            raise _blocked("OpenRouter embeddings")
+        return real_transport_request(transport, request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", guarded_transport_request)

@@ -137,8 +137,8 @@ def _static_role_digest(role: str) -> str:
         "field_contract": STUDENT_FACING_FIELD_CONTRACT,
         "response_schema_fingerprint": _RESPONSE_SCHEMA_FINGERPRINT,
         "provider_models": {
-            "configured_provider": config.LLM_PROVIDER,
-            "general_model": config.ACTIVE_LLM_MODEL,
+            "configured_provider": "stage_routed",
+            "general_model": config.STEM_REVIEW_MODEL,
             "stem_model": config.STEM_REVIEW_MODEL,
             "deepseek_model": config.DEEPSEEK_MODEL,
         },
