@@ -334,7 +334,7 @@ def test_independent_candidate_revalidations_overlap_and_commit_separately(monke
     assert all(item["status"] == "resolved" for item in result["repair_manifest"])
 
 
-def test_replacement_selector_decides_after_metadata_differences(monkeypatch):
+def test_replacement_selector_decides_after_metadata_differences(monkeypatch, offline_routed_clients):
     from app.llm import client as llm_client
 
     monkeypatch.setattr(

@@ -48,6 +48,9 @@ app = FastAPI(
     "(MCQ / True-False / Why) grounded in the uploaded document.",
     version="1.0.0",
     lifespan=lifespan,
+    # DraftWork emits its own structured error logs. FastAPI's native log
+    # bridge also uses the legacy OpenTelemetry logger API.
+    telemetry={"logs": False},
 )
 
 app.add_middleware(SessionMiddleware)

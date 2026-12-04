@@ -96,7 +96,7 @@ def _candidate(task_id: str, *, target: str, operation: str, concept: str = "mot
     }
 
 
-def test_large_replacement_pool_reaches_semantic_selector(monkeypatch):
+def test_large_replacement_pool_reaches_semantic_selector(monkeypatch, offline_routed_clients):
     from app.llm import client as llm_client
 
     monkeypatch.setattr(
