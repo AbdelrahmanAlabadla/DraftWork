@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import secrets
 from typing import Annotated, Any, Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -184,9 +185,11 @@ def health() -> JSONResponse:
 
     try:
         storage = get_file_storage()
-        key = ".health/ready"
-        storage.put_bytes(key, b"ok")
-        storage.delete(key)
+        key = f".health/ready-{uuid4().hex}"
+        try:
+            storage.put_bytes(key, b"ok")
+        finally:
+            storage.delete(key)
         statuses["storage"] = "ok"
     except Exception:
         statuses["storage"] = "error"
