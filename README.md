@@ -38,7 +38,11 @@ This design keeps semantic similarity in document preparation and makes the exam
 
 When an educator submits an exam request, LangGraph coordinates the work from the selected source material to the saved exam and answer key.
 
-![Online assessment pipeline showing planning, generation, validation, repair, rechecks, and final assembly](docs/assets/readme/online-assessment-pipeline.png)
+<p align="center">
+  <img src="docs/assets/readme/online-assessment-pipeline.png"
+       alt="Online assessment pipeline showing planning, generation, validation, repair, rechecks, and final assembly"
+       width="60%">
+</p>
 
 ### Plan and generate
 
