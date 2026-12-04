@@ -59,6 +59,8 @@ def processing_versions() -> dict[str, str]:
         "embedding": config.EMBEDDING_PIPELINE_VERSION,
         "embedding_code_sha256": code_hash("offline/embeddings.py"),
         "embedding_model": config.EMBEDDING_MODEL,
+        "embedding_backend": "openrouter:baai/bge-m3",
+        "embedding_client_sha256": code_hash("offline/openrouter_embeddings.py"),
         "embedding_dimension": str(config.EMBEDDING_DIM),
     }
 

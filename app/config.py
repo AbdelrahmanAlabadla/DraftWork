@@ -226,13 +226,13 @@ TITLE_LMS_URL: str = _env("TITLE_LMS_URL", "http://127.0.0.1:1234/v1") or "http:
 
 EMBEDDING_MODEL: str = _env("EMBEDDING_MODEL", "BAAI/bge-m3") or "BAAI/bge-m3"
 EMBEDDING_DIM: int = int(_env("EMBEDDING_DIM", "1024") or "1024")
-EMBEDDING_DEVICE: str = (_env("EMBEDDING_DEVICE", "auto") or "auto").lower()
-if EMBEDDING_DEVICE not in {"auto", "cuda", "cpu"}:
-    raise ValueError("EMBEDDING_DEVICE must be auto, cuda, or cpu")
-EMBEDDING_REQUIRE_CUDA: bool = _env_bool("EMBEDDING_REQUIRE_CUDA", False)
+OPENROUTER_API_KEY: str = (_env("OPENROUTER_API_KEY", "") or "").strip()
 EMBEDDING_BATCH_SIZE: int = max(
     1, int(_env("EMBEDDING_BATCH_SIZE", "64") or "64")
 )
+EMBEDDING_CONCURRENCY: int = min(20, max(
+    1, int(_env("EMBEDDING_CONCURRENCY", "20") or "20")
+))
 
 # Content-addressed pipeline/cache versions.  Bump the narrowest version whose
 # output contract changed.  The embedding fingerprint also contains the model
@@ -485,6 +485,8 @@ def validate_runtime_config() -> None:
         lowered = (value or "").lower()
         return not lowered or "replace" in lowered or "change_me" in lowered or "your_" in lowered
 
+    if placeholder(OPENROUTER_API_KEY):
+        problems.append("OPENROUTER_API_KEY is required for document embeddings")
     if placeholder(SESSION_HASH_PEPPER):
         problems.append("SESSION_HASH_PEPPER must be a non-placeholder secret")
     if not DATABASE_URL:

@@ -26,11 +26,13 @@ def test_production_requires_both_routed_providers_and_redis_auth(monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "local")
     monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "replace_at_deployment")
     monkeypatch.setattr(config, "OPENAI_API_KEY", None)
+    monkeypatch.setattr(config, "OPENROUTER_API_KEY", "")
     monkeypatch.setattr(config, "CELERY_BROKER_URL", "redis://redis:6379/0")
     with pytest.raises(RuntimeError) as error:
         config.validate_runtime_config()
     assert "DEEPSEEK_API_KEY" in str(error.value)
     assert "OPENAI_API_KEY" in str(error.value)
+    assert "OPENROUTER_API_KEY" in str(error.value)
     assert "requires Redis authentication" in str(error.value)
     assert "replace_at_deployment" not in str(error.value)
 
@@ -163,7 +165,7 @@ def test_ingestion_task_does_not_limit_downstream_pipeline_runtime():
     assert ingest_document.soft_time_limit is None
 
 
-def test_gpu_worker_uses_terminable_process_pool_and_process_liveness_healthcheck():
+def test_worker_uses_terminable_process_pool_and_process_liveness_healthcheck():
     compose = (Path(__file__).parents[1] / "compose.yaml").read_text(encoding="utf-8")
     assert '"--pool=prefork", "--concurrency=1"' in compose
     assert "psutil.process_iter" in compose

@@ -53,14 +53,13 @@ services:
 
   worker:
     image: ${GENEXAM_WORKER_IMAGE:-genexam-worker:latest}
-    gpus: all
     build:
       context: .
     container_name: genexam-worker
     init: true
     command: ["celery", "-A", "app.jobs.celery_app:celery_app", "worker", "--beat", "--loglevel=INFO", "--pool=prefork", "--concurrency=1"]
     healthcheck:
-      test: ["CMD-SHELL", "nvidia-smi -L >/dev/null 2>&1 && python -c \"import os, psutil, sys; alive = any(p.pid != os.getpid() and 'celery' in ' '.join(p.info.get('cmdline') or []) and 'worker' in (p.info.get('cmdline') or []) for p in psutil.process_iter(['cmdline'])); sys.exit(0 if alive else 1)\""]
+      test: ["CMD-SHELL", "python -c \"import os, psutil, sys; alive = any(p.pid != os.getpid() and 'celery' in ' '.join(p.info.get('cmdline') or []) and 'worker' in (p.info.get('cmdline') or []) for p in psutil.process_iter(['cmdline'])); sys.exit(0 if alive else 1)\""]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -92,11 +91,9 @@ services:
       OPENAI_INPUT_COST_PER_MTOK: ${OPENAI_INPUT_COST_PER_MTOK:-0.10}
       OPENAI_CACHED_INPUT_COST_PER_MTOK: ${OPENAI_CACHED_INPUT_COST_PER_MTOK:-0.01}
       OPENAI_OUTPUT_COST_PER_MTOK: ${OPENAI_OUTPUT_COST_PER_MTOK:-0.50}
-      EMBEDDING_DEVICE: cuda
-      EMBEDDING_REQUIRE_CUDA: "true"
       EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-64}
+      EMBEDDING_CONCURRENCY: ${EMBEDDING_CONCURRENCY:-20}
       HF_HOME: /home/app/.cache/huggingface
-      TRANSFORMERS_CACHE: /home/app/.cache/huggingface/hub
       PLANNER_CONTEXT_TOKENS: ${PLANNER_CONTEXT_TOKENS:-120000}
       GENERATION_CONTEXT_TOKENS: ${GENERATION_CONTEXT_TOKENS:-120000}
       PARSING_TIMEOUT_SECONDS: 120
