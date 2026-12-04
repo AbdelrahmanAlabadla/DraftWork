@@ -36,72 +36,47 @@ This design keeps semantic similarity in document preparation and makes the exam
 
 ## Online assessment generation pipeline
 
-The online pipeline starts when an educator submits an assessment configuration. LangGraph coordinates the agents and processing stages responsible for compiling source evidence, planning assignments, generating questions, validating candidates, and recovering failed slots.
+When an educator submits an exam request, LangGraph coordinates the work from the selected source material to the saved exam and answer key.
 
-```mermaid
-flowchart TD
-    Input["Assessment configuration"] --> Retrieval["Source retrieval"]
-    Retrieval --> Catalog["Assessment Catalog"]
-    Catalog --> Planner["Planner agent"]
-    Planner --> Difficulty["Difficulty adjustment"]
-    Difficulty --> Generator["Generation agent"]
-    Generator --> Validators["Validation agents"]
-    Validators --> Decision{"Validation passed?"}
-    Decision -->|Yes| Duplicate["Duplicate detection V2"]
-    Decision -->|No| Repair["Repair agent"]
-    Duplicate --> Unique{"Unique question?"}
-    Unique -->|Yes| Accepted["Accepted questions"]
-    Unique -->|No| Repair
-    Repair --> Revalidation["Revalidation"]
-    Revalidation --> RepairResult{"Repair successful?"}
-    RepairResult -->|Yes| Duplicate
-    RepairResult -->|No| Recovery["Recovery agent"]
-    Recovery --> Replacement{"Supported replacement?"}
-    Replacement -->|Yes| Generator
-    Replacement -->|No| Missing["Unfulfilled slots"]
-    Accepted --> Assembly["Exam and answer key assembly"]
-    Missing --> Assembly
-    Assembly --> Storage[("Saved assessment")]
-    Storage --> Export["PDF and DOCX export"]
-```
+![Online assessment pipeline showing planning, generation, validation, repair, rechecks, and final assembly](docs/assets/readme/online-assessment-pipeline.png)
 
-### Pipeline stages
+### Plan and generate
 
-| Stage | Responsibility |
-|---|---|
-| Source retrieval | Loads selected child chunks and preserves their source references and order. |
-| Assessment Catalog | Compiles source evidence into eligible assessment tasks, supported variations, expected work, and difficulty constraints. |
-| Planner agent | Allocates assignments across question types, requested counts, and exam versions using the available Catalog tasks. |
-| Difficulty adjustment | Adjusts assessment requirements according to the requested difficulty and the capabilities of the available source material. |
-| Generation agent | Produces structured questions and answer keys from assigned tasks and supporting evidence. |
-| Validation agents | Evaluate generated candidates against applicable quality and correctness requirements. |
-| Duplicate detection V2 | Identifies repeated or substantially equivalent questions within and across exam versions. |
-| Repair agent | Attempts to correct identified defects while preserving the original assignment and supporting evidence. |
-| Recovery agent | Selects an alternative supported assignment when the original question cannot be repaired successfully. |
-| Revalidation | Checks repaired and recovered candidates before they can be accepted. |
-| Assembly | Organizes accepted questions, answer keys, exam versions, and unfulfilled slots into the final assessment. |
+- **Source retrieval** loads the selected chunks and keeps their source references.
+- **Catalog Compiler** identifies what the source can support and turns it into tasks with evidence, expected work, and difficulty guidance.
+- **Planner** assigns a task to each requested question across exam versions. **Difficulty adjustment** helps adapt tasks when the source supports the requested level.
+- **Generator** writes each question, its answer, and any options or worked solution required by the assignment.
 
-### Validation agents
+### Check each question
 
-The validation stage separates different assessment requirements rather than relying on a single general-purpose quality check.
+| Validator | What it checks |
+| --- | --- |
+| Grounding | The question and answer are supported by the source. |
+| Task alignment | The question asks students to do the work specified in its assignment. |
+| Answer correctness | The answer is accurate and fits the question. |
+| Difficulty | The question matches its assigned level. |
+| Quantitative consistency | Equations, numerical values, and calculations agree where applicable. |
+| Duplicate detection V2 | Questions are distinct within and across exam versions. |
 
-| Validator | Responsibility |
-|---|---|
-| Grounding | Checks whether the question and its answer are supported by the selected source evidence. |
-| Answer correctness | Evaluates whether the expected answer is accurate and consistent with the question. |
-| Task alignment | Checks whether the generated question satisfies the assigned assessment operation and expected work. |
-| Difficulty | Evaluates whether the question matches its assigned difficulty requirements. |
-| Quantitative consistency | Checks mathematical calculations, equations, numerical answers, and related reasoning where applicable. |
+### Fix problems and assemble the exam
 
-Validation results determine whether a candidate proceeds to duplicate detection, targeted repair, or recovery. Repaired and recovered candidates must pass the applicable checks before assembly.
+The repair coordinator calls only the specialists needed for a flagged issue.
 
-A source shortage remains visible in the result rather than being filled with an unsupported question.
+| Repair specialist | What it fixes |
+| --- | --- |
+| Task alignment | Brings the question back to the assigned objective. |
+| Question | Fixes wording or the question format. |
+| Options | Fixes choices or word-bank distractors. |
+| Answer | Corrects the answer or answer key. |
+| Solution | Fixes an explanation or worked calculation. |
+| Difficulty | Adjusts the work needed to answer the question. |
+| Duplicate | Revises or replaces a question that overlaps with another. |
+
+Revalidation checks the revised candidate, including overlap when relevant. If repair cannot resolve the issue, **Recovery** tries a different supported task for the same slot. **Final assembly** saves the accepted questions and answer key and lists any slots that could not be filled.
 
 ### Model routing
 
-The workflow selects OpenAI or DeepSeek according to the processing stage, question type, or subject domain. Assessment compilation, planning, generation, validation, duplicate detection, and repair can use different models according to their requirements.
-
-OpenRouter is used for BGE-M3 embeddings during document preparation. Embedding inference remains separate from the assessment generation workflow.
+DraftWork routes exam tasks to OpenAI or DeepSeek based on the stage, question type, or subject. OpenRouter runs BGE-M3 embeddings during document preparation.
 
 ## Assessment output
 
