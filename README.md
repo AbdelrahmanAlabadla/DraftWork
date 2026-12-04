@@ -1,4 +1,4 @@
-﻿# DraftWork
+# DraftWork
 
 DraftWork turns selected material from a PDF into an assessment that an educator can review, save, and export. The application supports Arabic and English, multiple exam versions, answer keys, and PDF and DOCX output.
 
@@ -18,7 +18,8 @@ flowchart LR
     Worker --> Files
     Worker --> Parse["LlamaParse"]
     Worker --> Embed["OpenRouter BGE-M3"]
-    Worker --> Hosted["OpenAI and DeepSeek"]
+    Worker --> Graph["LangGraph workflow"]
+    Graph --> Hosted["OpenAI and DeepSeek"]
     API --> Export["PDF and DOCX exporters"]
 ```
 
@@ -33,13 +34,80 @@ FastAPI serves the product and enforces account ownership, legal confirmations, 
 
 This design keeps semantic similarity in document preparation and makes the exam's source selection reproducible.
 
-## Assessment generation
+## Online assessment generation pipeline
 
-The production Assessment Catalog compiles selected evidence into eligible tasks and variations. An assignment can carry an assessment operation, expected work, difficulty constraints, and supporting evidence. The planner allocates slots across question types and exam versions. A source shortage remains visible in the result rather than being filled with an unsupported question.
+The online pipeline starts when an educator submits an assessment configuration. LangGraph coordinates the agents and processing stages responsible for compiling source evidence, planning assignments, generating questions, validating candidates, and recovering failed slots.
 
-The LangGraph workflow generates structured candidates, then checks applicable dimensions such as grounding, answer correctness, task alignment, difficulty, and quantitative consistency. Duplicate detection covers questions within and across versions. Targeted repair attempts to preserve the assignment. Recovery can choose a supported replacement and send it through validation before assembly. Model routing selects OpenAI or DeepSeek by stage, question type, or domain. OpenRouter is used for embeddings.
+```mermaid
+flowchart TD
+    Input["Assessment configuration"] --> Retrieval["Source retrieval"]
+    Retrieval --> Catalog["Assessment Catalog"]
+    Catalog --> Planner["Planner agent"]
+    Planner --> Difficulty["Difficulty adjustment"]
+    Difficulty --> Generator["Generation agent"]
+    Generator --> Validators["Validation agents"]
+    Validators --> Decision{"Validation passed?"}
+    Decision -->|Yes| Duplicate["Duplicate detection V2"]
+    Decision -->|No| Repair["Repair agent"]
+    Duplicate --> Unique{"Unique question?"}
+    Unique -->|Yes| Accepted["Accepted questions"]
+    Unique -->|No| Repair
+    Repair --> Revalidation["Revalidation"]
+    Revalidation --> RepairResult{"Repair successful?"}
+    RepairResult -->|Yes| Duplicate
+    RepairResult -->|No| Recovery["Recovery agent"]
+    Recovery --> Replacement{"Supported replacement?"}
+    Replacement -->|Yes| Generator
+    Replacement -->|No| Missing["Unfulfilled slots"]
+    Accepted --> Assembly["Exam and answer key assembly"]
+    Missing --> Assembly
+    Assembly --> Storage[("Saved assessment")]
+    Storage --> Export["PDF and DOCX export"]
+```
+
+### Pipeline stages
+
+| Stage | Responsibility |
+|---|---|
+| Source retrieval | Loads selected child chunks and preserves their source references and order. |
+| Assessment Catalog | Compiles source evidence into eligible assessment tasks, supported variations, expected work, and difficulty constraints. |
+| Planner agent | Allocates assignments across question types, requested counts, and exam versions using the available Catalog tasks. |
+| Difficulty adjustment | Adjusts assessment requirements according to the requested difficulty and the capabilities of the available source material. |
+| Generation agent | Produces structured questions and answer keys from assigned tasks and supporting evidence. |
+| Validation agents | Evaluate generated candidates against applicable quality and correctness requirements. |
+| Duplicate detection V2 | Identifies repeated or substantially equivalent questions within and across exam versions. |
+| Repair agent | Attempts to correct identified defects while preserving the original assignment and supporting evidence. |
+| Recovery agent | Selects an alternative supported assignment when the original question cannot be repaired successfully. |
+| Revalidation | Checks repaired and recovered candidates before they can be accepted. |
+| Assembly | Organizes accepted questions, answer keys, exam versions, and unfulfilled slots into the final assessment. |
+
+### Validation agents
+
+The validation stage separates different assessment requirements rather than relying on a single general-purpose quality check.
+
+| Validator | Responsibility |
+|---|---|
+| Grounding | Checks whether the question and its answer are supported by the selected source evidence. |
+| Answer correctness | Evaluates whether the expected answer is accurate and consistent with the question. |
+| Task alignment | Checks whether the generated question satisfies the assigned assessment operation and expected work. |
+| Difficulty | Evaluates whether the question matches its assigned difficulty requirements. |
+| Quantitative consistency | Checks mathematical calculations, equations, numerical answers, and related reasoning where applicable. |
+
+Validation results determine whether a candidate proceeds to duplicate detection, targeted repair, or recovery. Repaired and recovered candidates must pass the applicable checks before assembly.
+
+A source shortage remains visible in the result rather than being filled with an unsupported question.
+
+### Model routing
+
+The workflow selects OpenAI or DeepSeek according to the processing stage, question type, or subject domain. Assessment compilation, planning, generation, validation, duplicate detection, and repair can use different models according to their requirements.
+
+OpenRouter is used for BGE-M3 embeddings during document preparation. Embedding inference remains separate from the assessment generation workflow.
+
+## Assessment output
 
 The user-facing exam and answer key are available as PDF and DOCX. The rendering pipeline supports Arabic RTL layout, English LTR layout, tables, and mathematical notation where applicable.
+
+Saved assessments retain their accepted questions, answer keys, and source references. Educators can reopen and export an existing assessment without repeating document ingestion or question generation.
 
 ## Account isolation and operations
 
