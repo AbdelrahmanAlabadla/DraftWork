@@ -254,7 +254,7 @@ def test_metric_deltas_are_computed_only_for_recorded_values():
 
 def test_reproducibility_metadata_records_versions_and_commit():
     metadata = benchmarks.reproducibility_metadata()
-    assert metadata["llm_provider"] == config.LLM_PROVIDER
+    assert metadata["llm_provider"] == "stage_routed"
     assert metadata["versions"]["assessment_catalog"] == config.ASSESSMENT_CATALOG_VERSION
     assert metadata["versions"]["validation_schema"] == "validator-verdict-v3"
     # The repository is a git checkout in this environment.

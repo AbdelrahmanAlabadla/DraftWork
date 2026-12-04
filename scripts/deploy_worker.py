@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
+from dataclasses import dataclass
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -22,6 +24,17 @@ API = "genexam-app"
 WORKER = "genexam-worker"
 MAINTENANCE = ROOT / "data" / ".deployment-maintenance"
 RELEASE_LOCK = ROOT / "data" / ".deployment-lock"
+ROLLBACK_IDENTITY = """
+import hashlib, json
+from pathlib import Path
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+paths = ("app/cleanup.py", "app/api/repositories.py")
+print(json.dumps({
+    "schema": ScriptDirectory.from_config(Config("alembic.ini")).get_current_head(),
+    "retention": [hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in paths],
+}))
+"""
 API_PROBE = """
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -45,7 +58,7 @@ if broker.password:
         pass
     else:
         raise AssertionError("Redis allowed an unauthenticated request")
-with TestClient(app) as client:
+with TestClient(app, base_url="http://127.0.0.1:8000") as client:
     assert client.get("/health/ready").status_code == 200
     assert client.post("/api/v1/documents").status_code == 503
 """
@@ -108,6 +121,15 @@ def inspect(container: str, expression: str) -> str:
                    show_output=False, timeout=15).stdout.strip()
 
 
+def image_identity(reference: str, *, container: bool = False) -> str:
+    target = ["docker", "container" if container else "image", "inspect", reference]
+    field = "Image" if container else "Id"
+    digest = private_json(target, env={})[0][field]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise SystemExit("Docker did not provide an exact image digest")
+    return digest
+
+
 def drain(timeout: int) -> None:
     deadline = time.monotonic() + timeout
     empty = 0
@@ -126,7 +148,7 @@ def healthy(container: str, expected_image: str | None = None) -> None:
     while time.monotonic() < deadline:
         state = inspect(container, "{{.State.Health.Status}}")
         if state == "healthy":
-            if expected_image is not None and inspect(container, "{{.Image}}") != expected_image:
+            if expected_image is not None and image_identity(container, container=True) != expected_image:
                 raise SystemExit("Worker image does not match the tested image")
             if container == WORKER:
                 probe = run(["docker", "exec", WORKER, "celery", "-A",
@@ -175,10 +197,124 @@ def mark_maintenance(phase: str) -> None:
     staging.replace(MAINTENANCE)
 
 
-def deploy(project: str, candidate: str, image_id: str, timeout: int, *, recovering: bool) -> None:
+def database_revision(database: dict[str, str]) -> str:
+    import psycopg
+
+    try:
+        with psycopg.connect(
+            host=database["PGHOST"], port=database["PGPORT"], user=database["PGUSER"],
+            password=database["PGPASSWORD"], dbname=database["PGDATABASE"], connect_timeout=5,
+        ) as connection:
+            rows = connection.execute("SELECT version_num FROM alembic_version").fetchall()
+    except (KeyError, psycopg.Error):
+        raise SystemExit("Cannot verify the database revision for rollback") from None
+    if len(rows) != 1:
+        raise SystemExit("Rollback requires exactly one database revision")
+    return rows[0][0]
+
+
+@dataclass(frozen=True)
+class RollbackRelease:
+    compose: list[str]
+    env: dict[str, str]
+    api_image: str
+    worker_image: str
+    revision: str
+    config_text: str | None = None
+
+    def restore(self, database: dict[str, str]) -> None:
+        if database_revision(database) != self.revision:
+            raise SystemExit("Database revision changed. Keep maintenance enabled and recover forward.")
+        promote(self.compose, self.env, self.api_image, self.worker_image,
+                config_text=self.config_text)
+
+
+def private_json(command: list[str], *, env: dict[str, str]) -> dict:
+    import os
+
+    # Docker returns environment variables with secrets. Do not route this
+    # output through command logging, exceptions, or on-disk release metadata.
+    try:
+        result = subprocess.run(command, cwd=ROOT, env={**os.environ, **env},
+                                capture_output=True, encoding="utf-8", timeout=30, check=True)
+        return json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise SystemExit("Cannot capture the previous local Docker configuration safely") from None
+
+
+def escape_compose_literals(value):
+    if isinstance(value, str):
+        return value.replace("$", "$$")
+    if isinstance(value, dict):
+        return {key: escape_compose_literals(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [escape_compose_literals(item) for item in value]
+    return value
+
+
+def prepare_rollback(project: str, candidate: str, config_file: Path,
+                     database: dict[str, str]) -> RollbackRelease:
+    images = {service: image_identity(container, container=True)
+              for service, container in (("API", API), ("WORKER", WORKER))}
+    identity = json.loads(checked(
+        ["docker", "run", "--rm", "--network", "none", "--entrypoint", "python",
+         candidate, "-c", ROLLBACK_IDENTITY],
+        show_output=False, timeout=30,
+    ).stdout)
+    revision = database_revision(database)
+    if identity["schema"] != revision:
+        raise SystemExit("The candidate changes the schema. Same-schema rollback is unavailable.")
+    env = {"LLM_PROVIDER": "deepseek"}
+    for service, image in images.items():
+        prior = json.loads(checked(
+            ["docker", "run", "--rm", "--network", "none", "--entrypoint", "python",
+             image, "-c", ROLLBACK_IDENTITY],
+            show_output=False, timeout=30,
+        ).stdout)
+        if prior != identity:
+            raise SystemExit("Previous image schema or account-retention code differs from the candidate")
+        tag = f"genexam-rollback:{image.removeprefix('sha256:')}"
+        checked(["docker", "image", "tag", image, tag], timeout=15, show_output=False)
+        env[f"GENEXAM_{service}_IMAGE"] = tag
+    compose = ["docker", "compose", "--project-directory", str(ROOT), "-p", project]
+    config = private_json(compose + ["-f", str(config_file), "config", "--format", "json"], env=env)
+    for service, container in (("app", API), ("worker", WORKER)):
+        prior = private_json(["docker", "inspect", container], env={})[0]
+        settings = config["services"][service]
+        if settings.get("container_name") != container:
+            raise SystemExit(f"Previous Compose container name does not match the running {service}")
+        command = settings.get("command")
+        if command is not None and command != prior["Config"]["Cmd"]:
+            raise SystemExit(f"Previous Compose command does not match the running {service}")
+        if bool(settings.get("gpus")) != bool(prior["HostConfig"].get("DeviceRequests")):
+            raise SystemExit(f"Previous Compose GPU settings do not match the running {service}")
+        settings["environment"] = dict(item.split("=", 1) for item in prior["Config"]["Env"])
+        settings.pop("env_file", None)
+    config_text = json.dumps(escape_compose_literals(config))
+    compose += ["-f", "-"]
+    checked(compose + ["config", "--quiet"], env=env, input_text=config_text,
+            timeout=30, show_output=False)
+    return RollbackRelease(compose, env, images["API"], images["WORKER"], revision, config_text)
+
+
+def promote(compose: list[str], env: dict[str, str], api_image: str, worker_image: str,
+            *, config_text: str | None = None) -> None:
+    checked(compose + ["up", "-d", "--no-deps", "--no-build", "--pull", "never",
+                       "--force-recreate", "worker", "app"],
+            env=env, input_text=config_text, timeout=120, show_output=False)
+    healthy(API, api_image)
+    healthy(WORKER, worker_image)
+    checked(["docker", "exec", API, "python", "-c", API_PROBE], timeout=45, show_output=False)
+    checked(["docker", "exec", WORKER, "python", "-c", WORKER_PROBE, uuid.uuid4().hex],
+            timeout=95, show_output=False)
+
+
+def deploy(project: str, candidate: str, image_id: str, timeout: int, *, recovering: bool,
+           rollback_config: Path | None = None) -> None:
     compose = ["docker", "compose", "-p", project, "-f", "compose.yaml"]
     env = {"GENEXAM_WORKER_IMAGE": candidate, "GENEXAM_API_IMAGE": candidate}
     running = WORKER if recovering else API
+    rollback = None
     if not container_running(running):
         running = API if recovering else running
     if recovering:
@@ -201,6 +337,8 @@ def deploy(project: str, candidate: str, image_id: str, timeout: int, *, recover
                  "from app import config; assert config.APP_ENV == 'local'"],
                 show_output=False, timeout=20)
         database = local_database_environment(running)
+        if rollback_config is not None:
+            rollback = prepare_rollback(project, candidate, rollback_config, database)
         mark_maintenance("draining")
         try:
             stop(API)
@@ -211,28 +349,32 @@ def deploy(project: str, candidate: str, image_id: str, timeout: int, *, recover
             healthy(API)
             MAINTENANCE.unlink()
             raise
-        # From this point forward never restart the old application or worker.
+        # Default to forward recovery. An explicitly verified same-schema
+        # rollback can restore the prior images while submissions stay paused.
         mark_maintenance("forward-only")
         stop(WORKER)
 
     try:
         create_verified_backup(database)
-        checked(compose + ["run", "--rm", "--no-deps", "--entrypoint", "python", "app",
-                           "-m", "alembic", "upgrade", "head"],
-                env=env, timeout=180, show_output=False)
+        if rollback is None:
+            checked(compose + ["run", "--rm", "--no-deps", "--entrypoint", "python", "app",
+                               "-m", "alembic", "upgrade", "head"],
+                    env=env, timeout=180, show_output=False)
+        elif database_revision(database) != rollback.revision:
+            raise SystemExit("Database revision changed after draining")
         checked(compose + ["run", "--rm", "--no-deps", "--entrypoint", "python", "app",
                            "-c", API_PROBE], env=env, timeout=90, show_output=False)
         # Candidate API starts behind the same maintenance marker.
-        checked(compose + ["up", "-d", "--no-deps", "--no-build", "--pull", "never",
-                           "--force-recreate", "worker", "app"],
-                env=env, timeout=120, show_output=False)
-        healthy(API, image_id)
-        healthy(WORKER, image_id)
-        checked(["docker", "exec", API, "python", "-c", API_PROBE],
-                timeout=45, show_output=False)
-        checked(["docker", "exec", WORKER, "python", "-c", WORKER_PROBE, uuid.uuid4().hex],
-                timeout=95, show_output=False)
+        promote(compose, env, image_id, image_id)
     except BaseException:
+        if rollback is not None:
+            try:
+                rollback.restore(database)
+                MAINTENANCE.unlink()
+            except BaseException:
+                print("Rollback failed. Submissions remain paused for forward recovery.")
+                raise
+            raise SystemExit("Candidate deployment failed. Previous API and worker restored and verified.") from None
         print("Deployment remains in maintenance. Correct the issue and re-run with --resume.")
         raise
     MAINTENANCE.unlink()
@@ -243,9 +385,13 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--drain-timeout", type=int, default=300)
     parser.add_argument("--resume", action="store_true", help="Forward-recover a suspended deployment")
+    parser.add_argument("--rollback-compose", type=Path,
+                        help="Previous local Compose file, for verified same-schema rollback")
     args = parser.parse_args()
     if args.drain_timeout < 1:
         parser.error("--drain-timeout must be positive")
+    if args.rollback_compose and (args.resume or not args.rollback_compose.is_file()):
+        parser.error("--rollback-compose requires an existing file and a new deployment")
     MAINTENANCE.parent.mkdir(parents=True, exist_ok=True)
     try:
         RELEASE_LOCK.mkdir()
@@ -262,9 +408,9 @@ def main() -> int:
         if payload["fingerprint"] != source_fingerprint():
             raise SystemExit("Source changed after the candidate checks")
         candidate = payload["image"]
-        image_id = checked(["docker", "image", "inspect", "--format", "{{.Id}}", candidate],
-                           show_output=False).stdout.strip()
-        deploy(project, candidate, image_id, args.drain_timeout, recovering=args.resume)
+        image_id = image_identity(candidate)
+        deploy(project, candidate, image_id, args.drain_timeout, recovering=args.resume,
+               rollback_config=args.rollback_compose)
     finally:
         RELEASE_LOCK.rmdir()
     return 0

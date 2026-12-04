@@ -3,9 +3,6 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING
 
-from app.config import LLM_PROVIDER
-from app.llm.client import LMStudioClient
-
 if TYPE_CHECKING:
     from app.llm.deepseek import DeepSeekClient
 
@@ -76,14 +73,11 @@ def _deepseek_client(model: str | None = None):
 
 def create_llm_client(
     *,
-    local_url: str | None = None,
-    local_model: str | None = None,
-    local_reasoning: str | None = None,
     deepseek_model: str | None = None,
     domain: str | None = None,
     stage: str = "online_default",
-) -> LMStudioClient | DeepSeekClient:
-    """Create a client using explicit stage policy, then legacy domain defaults."""
+) -> DeepSeekClient:
+    """Create a client using explicit stage policy, with DeepSeek for domain-free planning."""
     normalized_domain = _domain(domain)
     if stage in LUNA_VALIDATOR_STAGES or stage in LUNA_REPAIR_STAGES:
         return _openai_client(stage)
@@ -98,17 +92,7 @@ def create_llm_client(
         raise ValueError(f"Unsupported generation stage: {stage}")
     if normalized_domain == "STEM":
         return _openai_client(stage)
-    if normalized_domain == "NON_STEM":
-        return _deepseek_client(deepseek_model)
-    if LLM_PROVIDER == "deepseek":
-        from app.llm.deepseek import DeepSeekClient
-
-        return DeepSeekClient(model=deepseek_model)
-    return LMStudioClient(
-        url=local_url,
-        model=local_model,
-        reasoning=local_reasoning,
-    )
+    return _deepseek_client(deepseek_model)
 
 
 def create_duplicate_replacement_client(*, domain: str | None = None):

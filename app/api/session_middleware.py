@@ -18,9 +18,7 @@ from app.errors import ErrorCode, public_error_payload
 
 
 def _needs_session(path: str) -> bool:
-    # The versioned API is the durable, isolated contract.  Unversioned routes
-    # remain temporarily available for existing local scripts and pipeline
-    # regression tests while the browser migrates to /api/v1.
+    # The versioned API owns durable session and account state.
     return path.startswith("/api/v1/") and path != "/api/v1/auth/config"
 
 
@@ -44,11 +42,6 @@ class SessionMiddleware(BaseHTTPMiddleware):
     async def dispatch(
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
-        if (
-            request.url.path in {"/upload", "/generate", "/documents"}
-            or request.url.path.startswith("/exams/")
-        ) and not config.ENABLE_LEGACY_SYNC_API:
-            return JSONResponse(status_code=404, content={"detail": "Not found"})
         path = request.url.path
         # Normalize path separators and dot segments as the static file handler does.
         normalized = normpath("/" + path.replace("\\", "/").lstrip("/"))
@@ -56,15 +49,14 @@ class SessionMiddleware(BaseHTTPMiddleware):
         normalized = "/".join(part.rstrip(" .").casefold() for part in normalized.split("/"))
         dashboard_page = normalized in {"/evaluation", "/eval.html"} or normalized.startswith("/evaluation/")
         dashboard_api = _dashboard_path(normalized)
-        upload = request.method == "POST" and path.rstrip("/") in {"/upload", "/api/v1/documents"}
+        upload = request.method == "POST" and path.rstrip("/") == "/api/v1/documents"
         generation = (
             request.method == "POST" and path.startswith("/api/v1/documents/")
             and path.rstrip("/").endswith("/exam-jobs")
         )
         protected = (
             dashboard_api or upload or generation
-            or path.startswith(("/api/v1/documents", "/api/v1/jobs/", "/api/v1/exams/", "/api/v1/me/exams", "/exams/"))
-            or path.rstrip("/") == "/documents"
+            or path.startswith(("/api/v1/documents", "/api/v1/jobs/", "/api/v1/exams/", "/api/v1/me/exams"))
         )
         if not (_needs_session(path) or protected or dashboard_page):
             return await call_next(request)

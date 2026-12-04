@@ -61,7 +61,7 @@ from .. import runtime as _runtime
 from ..constants import (
     ACTIONS, GENERAL_VALIDATOR_MAX_TOKENS, REPAIR_ACTIONS,
     STEM_QUANTITATIVE_VALIDATOR_MAX_TOKENS, VALIDATION_SCHEMA_VERSION,
-    VALIDATOR_MAX_TOKENS, VALIDATOR_REASONING, VALIDATOR_TEMPERATURE,
+    VALIDATOR_MAX_TOKENS, VALIDATOR_TEMPERATURE,
 )
 from ..questions import (
     _allowed_canonical, _iter_questions,
@@ -425,7 +425,7 @@ def validate_exam(
                 if quantitative else GENERAL_VALIDATOR_MAX_TOKENS
             )
             batch_llm = client or _runtime.create_llm_client(
-                local_reasoning=VALIDATOR_REASONING,
+
                 stage=("quantitative_validator" if quantitative else "general_validator"),
             )
             initial_rejection_reason = ""

@@ -24,8 +24,8 @@ def test_legacy_generate_endpoint_is_retired():
         "/generate",
         json={"document_id": "doc", "mcq_count": 1, "child_ids": ["c1"]},
     )
-    assert response.status_code == 410
-    assert "exam-jobs" in response.json()["detail"]
+    assert response.status_code in {404, 405}
+    assert "/generate" not in app.openapi()["paths"]
 
 
 def test_async_exam_job_route_is_the_supported_entry_path():

@@ -122,7 +122,7 @@ def reproducibility_metadata() -> dict[str, Any]:
         "git_commit": _git_commit(),
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "app_env": config.APP_ENV,
-        "llm_provider": config.LLM_PROVIDER,
+        "llm_provider": "stage_routed",
         "llm_model": str(getattr(config, "DEEPSEEK_MODEL", None) or ""),
         "versions": {
             "generation": config.GENERATION_PIPELINE_VERSION,

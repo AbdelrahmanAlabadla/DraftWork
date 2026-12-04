@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+from uuid import uuid4
 
 from app.file_storage.base import FileStorage
 
@@ -28,20 +29,17 @@ class LocalFileStorage(FileStorage):
         shutil.copyfile(source, destination)
 
     def put_json(self, key: str, value: Any) -> None:
-        destination = self._path(key)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_suffix(destination.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        temporary.replace(destination)
+        self.put_bytes(key, json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
 
     def put_bytes(self, key: str, value: bytes) -> None:
         destination = self._path(key)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_suffix(destination.suffix + ".tmp")
-        temporary.write_bytes(value)
-        temporary.replace(destination)
+        temporary = destination.with_name(f"{destination.name}.{uuid4().hex}.tmp")
+        try:
+            temporary.write_bytes(value)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def read_json(self, key: str) -> Any:
         return json.loads(self._path(key).read_text(encoding="utf-8"))

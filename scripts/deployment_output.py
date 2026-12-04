@@ -45,12 +45,14 @@ def redact(value: str, secrets: set[str]) -> str:
 
 
 def run(command: list[str], *, timeout: int | None = None,
-        show_output: bool = True, env: dict | None = None) -> subprocess.CompletedProcess:
+        show_output: bool = True, env: dict | None = None,
+        input_text: str | None = None) -> subprocess.CompletedProcess:
     secrets = deployment_secrets()
     print("$", redact(" ".join(command), secrets), flush=True)
     try:
         result = subprocess.run(command, cwd=ROOT, text=True, encoding="utf-8",
                                 errors="replace", capture_output=True, timeout=timeout,
+                                input=input_text,
                                 env={**os.environ, "PYTHONIOENCODING": "utf-8", **(env or {})})
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SystemExit(f"Deployment command failed: {type(exc).__name__}") from None

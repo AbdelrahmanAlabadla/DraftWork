@@ -5,7 +5,6 @@ import socket
 
 import pytest
 
-from app.llm.client import LMStudioClient
 from app.llm.deepseek import DeepSeekClient
 from app.llm.openai_client import OpenAIClient
 from tests.offline_provider_guard import UnmockedProviderCall
@@ -30,10 +29,6 @@ def test_unmocked_async_provider_path_fails_closed():
         asyncio.run(client._sdk_request(timeout=1))
 
 
-def test_unmocked_local_provider_client_fails_closed():
-    client = LMStudioClient(url="http://127.0.0.1:1234", model="offline-test")
-    with pytest.raises(UnmockedProviderCall, match="UNMOCKED_PROVIDER_CALL"):
-        client.chat("must not leave the process")
 
 
 def test_low_level_provider_network_path_is_blocked():

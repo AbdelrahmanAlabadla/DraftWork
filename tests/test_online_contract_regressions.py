@@ -4,9 +4,7 @@ import json
 from typing import get_args
 
 import pytest
-from fastapi import HTTPException
 
-from app.api.routes import GenerateRequest, generate
 from app.llm.schemas import QuestionType
 from app.online import assessment_catalog, duplicate_judge, prompts, validator
 from app.online.exam_builder import balance_mcq_answer_positions
@@ -546,10 +544,3 @@ def test_developer_diagnostic_preserves_original_exception_and_traceback():
     assert diagnostic["exception_type"] == "ValueError"
     assert diagnostic["exception_message"] == "original detail"
     assert "ValueError: original detail" in diagnostic["traceback"]
-
-
-def test_legacy_synchronous_generation_endpoint_is_retired():
-    with pytest.raises(HTTPException) as caught:
-        generate(GenerateRequest(document_id="doc", child_ids=["c1"], mcq_count=1))
-    assert caught.value.status_code == 410
-    assert "exam-jobs" in str(caught.value.detail)

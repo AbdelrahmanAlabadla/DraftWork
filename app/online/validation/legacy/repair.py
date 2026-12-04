@@ -61,7 +61,7 @@ from .. import runtime as _runtime
 from ..constants import (
     REPAIR_ACTIONS,
     REPAIR_MAX_TOKENS,
-    REPAIR_REASONING,
+
     REPAIR_TEMPERATURE,
     TASK_REPLACEMENT_FAILURES,
 )
@@ -252,7 +252,7 @@ def repair_exam(
         ) else "question_repairer"
     )
     llm = client or _runtime.create_llm_client(
-        local_reasoning=REPAIR_REASONING,
+
         deepseek_model="deepseek-flash",
         stage=repair_stage,
     )

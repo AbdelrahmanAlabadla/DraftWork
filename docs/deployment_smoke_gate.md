@@ -72,22 +72,16 @@ running container after promotion.
 
 - Queue: unique `smoke-*` queue, so no production job is consumed.
 - No `--beat`; no scheduled production work.
-- Embeddings forced to CPU and no CUDA requirement.
+- The isolated task checks worker execution without calling OpenRouter or another paid provider. The worker uses a local tokenizer and does not request a GPU.
 - Container is removed in a `finally` block.
 
-## Unprotected paths
+## CI and coordinated releases
 
-There is no CI workflow in this repository, so the following still bypass the
-gate:
+GitHub Actions runs the offline suite, migrates a temporary database, builds the production image, and runs dependency and secret scans. Azure deployment is manual. For a local release, use the coordinated deployment path in `scripts/deploy_worker.py` to gate submissions, drain jobs, verify a backup, apply migrations, test candidate services, and verify promotion. A direct Compose build or restart bypasses those release checks.
 
-```bash
-docker compose build worker
-docker compose up -d worker
-```
+Production requires `OPENROUTER_API_KEY` for document embeddings. Keep it in the deployed secrets configuration. The default embedder uses 64 texts per request and up to 20 concurrent requests per worker process.
 
-Do not use them for releases. A CI job (when added) should run
-`python scripts/pre_deploy_gate.py` and deploy only from its candidate tag.
-Ordinary application (`app`) deployments are outside this worker gate.
+For a same-schema local release, pass `--rollback-compose <previous-compose-file>` to `scripts/deploy_worker.py`. Use the Compose file that started the previous services. The deployment pins both previous image IDs and keeps their effective environment in process memory. It permits restoration only when the database revision and the previous and candidate account-retention code match. If candidate verification fails, the script restores both services and reopens submissions after their readiness and task probes pass. Schema changes and interrupted deployments continue to use forward recovery.
 
 ## Docker build context
 

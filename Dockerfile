@@ -23,6 +23,11 @@ RUN apt-get update \
 # shared-library dependencies for deterministic server-side PDF exports.
 RUN python -m playwright install --with-deps chromium
 
+# Only tokenizer assets are needed. Model inference runs on OpenRouter.
+ENV BGE_M3_TOKENIZER_PATH=/opt/draftwork/bge-m3-tokenizer
+RUN python -c "import os; from huggingface_hub import snapshot_download; snapshot_download('BAAI/bge-m3', revision='5617a9f61b028005a4858fdac845db406aefb181', local_dir=os.environ['BGE_M3_TOKENIZER_PATH'], allow_patterns=['config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'sentencepiece.bpe.model'])" \
+    && chmod -R a+rX "$BGE_M3_TOKENIZER_PATH"
+
 # Keep these ARGs after the dependency layer so changing the source revision
 # does not invalidate cached pip installs.
 ARG GIT_COMMIT=unknown

@@ -35,17 +35,6 @@ from app.online.diagnostics import record_optional_failure
 logger = get_logger("WORKER")
 
 
-@celery_app.task(name="genexam.warmup_embeddings", ignore_result=True)
-def warmup_embeddings() -> dict[str, str]:
-    """Load BGE-M3 inside a ready Celery child, never in the prefork parent."""
-    from app.offline.embeddings import device_name, warmup
-
-    warmup()
-    device = device_name()
-    logger.info("Embedding worker warmup task completed | device=%s", device)
-    return {"status": "ready", "device": device}
-
-
 def _section_question_count(section: Any) -> int:
     if isinstance(section, dict):
         return len(section.get("items") or [])

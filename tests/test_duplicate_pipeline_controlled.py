@@ -439,7 +439,7 @@ def test_exact_task_reuse_is_transactional_and_rolls_back_failed_precommit(monke
     assert "duplicate_conflict" in roles
 
 
-def test_failed_original_regeneration_advances_to_other_used_task(monkeypatch):
+def test_failed_original_regeneration_advances_to_other_used_task(monkeypatch, offline_routed_clients):
     exam = {"model_number": 1, "questions": {"why": [
         _sa("q1", "Existing task A", "answer A"),
         _sa("q2", "Rejected task B", "answer B"),
@@ -942,7 +942,7 @@ def test_compact_selector_prefers_less_used_lower_conflict_candidate(monkeypatch
     assert selected["task_id"] == "rare"
 
 
-def test_compact_selector_blacklist_and_previous_failure_reach_second_attempt(monkeypatch):
+def test_compact_selector_blacklist_and_previous_failure_reach_second_attempt(monkeypatch, offline_routed_clients):
     from app.llm import client as llm_client
     captured = {}
     def fail_request(_client, prompt, **_kwargs):
@@ -963,7 +963,7 @@ def test_compact_selector_blacklist_and_previous_failure_reach_second_attempt(mo
     assert "duplicate_after_replacement" in captured["prompt"]
 
 
-def test_compact_selector_respects_explicit_no_candidate(monkeypatch):
+def test_compact_selector_respects_explicit_no_candidate(monkeypatch, offline_routed_clients):
     from app.llm import client as llm_client
 
     monkeypatch.setattr(llm_client, "request_structured", lambda *_a, **_k: {
@@ -990,7 +990,7 @@ def test_compact_selector_respects_explicit_no_candidate(monkeypatch):
     assert context["selection_source"] == "agent_no_candidate"
 
 
-def test_selector_sends_only_top_five_and_never_embeds_historical_context(monkeypatch):
+def test_selector_sends_only_top_five_and_never_embeds_historical_context(monkeypatch, offline_routed_clients):
     from app.llm import client as llm_client
     captured = {}
 
