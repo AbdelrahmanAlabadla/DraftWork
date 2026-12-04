@@ -93,6 +93,36 @@ def test_unknown_or_redacted_state_aborts_deployment(sandbox, monkeypatch):
     assert not marker.exists()
 
 
+def test_same_schema_rollback_restores_both_services_after_candidate_failure(sandbox, monkeypatch, tmp_path):
+    marker, commands, _, execute = sandbox
+    previous = release.RollbackRelease(["old-compose"], {}, "old-api", "old-worker", "head")
+    monkeypatch.setattr(release, "prepare_rollback", lambda *_: previous)
+    monkeypatch.setattr(release, "database_revision", lambda _: "head")
+
+    def fail_candidate(command, **kwargs):
+        if "up" in command and command[0] == "docker":
+            raise SystemExit("candidate failed")
+        return execute(command, **kwargs)
+
+    monkeypatch.setattr(release, "checked", fail_candidate)
+    with pytest.raises(SystemExit, match="Previous API and worker restored"):
+        release.deploy("local", "candidate", "digest", 1, recovering=False,
+                       rollback_config=tmp_path / "previous.yaml")
+
+    assert ["healthy", release.API, "old-api"] in commands
+    assert ["healthy", release.WORKER, "old-worker"] in commands
+    assert not any("alembic" in command for command in commands)
+    assert not marker.exists()
+
+
+def test_rollback_refuses_schema_drift(monkeypatch):
+    previous = release.RollbackRelease(["old-compose"], {}, "api", "worker", "head")
+    monkeypatch.setattr(release, "database_revision", lambda _: "changed")
+    monkeypatch.setattr(release, "promote", lambda *_a, **_k: pytest.fail("started prior images"))
+    with pytest.raises(SystemExit, match="revision changed"):
+        previous.restore({})
+
+
 def test_stop_must_confirm_that_old_worker_is_offline(sandbox, monkeypatch):
     marker, commands, running, _ = sandbox
     monkeypatch.setattr(release, "inspect", lambda container, fmt:

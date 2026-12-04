@@ -61,7 +61,10 @@ def create_verified_backup(env: dict[str, str]) -> Path:
             if b"TABLE DATA public " + table + b" " not in archive:
                 raise ValueError("required table missing from backup")
         with temporary.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            sha256 = hashlib.sha256()
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                sha256.update(block)
+            digest = sha256.hexdigest()
         temporary.replace(target)
         target.with_suffix(".dump.sha256").write_text(digest + "\n", encoding="ascii")
     except (ValueError, subprocess.SubprocessError, OSError):
