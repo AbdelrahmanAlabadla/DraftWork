@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api import evaluation_store, repositories
 from app.api.session_middleware import require_dashboard_access
-from app import db
+from app import config, db
 from app.config import (
     CELERY_BROKER_URL,
 )
@@ -153,7 +153,11 @@ def metrics(authorization: str | None = Header(default=None)) -> PlainTextRespon
     try:
         from redis import Redis
 
-        queue_depth = Redis.from_url(CELERY_BROKER_URL, socket_timeout=2).llen("celery")
+        queue_depth = Redis.from_url(
+            CELERY_BROKER_URL,
+            socket_timeout=config.REDIS_TIMEOUT_SECONDS,
+            socket_connect_timeout=config.REDIS_TIMEOUT_SECONDS,
+        ).llen("celery")
         gauge("genexam_queue_depth", int(queue_depth), queue="celery")
     except Exception:
         increment("genexam_monitoring_collection_failures", source="redis")
@@ -177,7 +181,11 @@ def health() -> JSONResponse:
     try:
         from redis import Redis
 
-        Redis.from_url(CELERY_BROKER_URL, socket_timeout=3).ping()
+        Redis.from_url(
+            CELERY_BROKER_URL,
+            socket_timeout=config.REDIS_TIMEOUT_SECONDS,
+            socket_connect_timeout=config.REDIS_TIMEOUT_SECONDS,
+        ).ping()
         statuses["redis"] = "ok"
     except Exception:
         statuses["redis"] = "error"

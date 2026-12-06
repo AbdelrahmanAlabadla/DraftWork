@@ -1,7 +1,7 @@
 import { getJSON, postJSON } from "./api.js";
 import { initClerk } from "./auth.js";
 import { destinationLink } from "./auth-destination.js";
-import { t } from "./i18n.js";
+import { localizedError, t } from "./i18n.js";
 
 export async function accountConfirmations(destination) {
   if (!(await initClerk())?.isSignedIn) {
@@ -9,7 +9,7 @@ export async function accountConfirmations(destination) {
     return null;
   }
   const result = await getJSON("/me/confirmations");
-  if (!result.ok) throw new Error(t("account.unavailable"));
+  if (!result.ok) throw new Error(localizedError(result.data.detail, "account.unavailable"));
   if (!result.data.legal_accepted) {
     window.location.assign(destinationLink("/legal-accept.html", destination));
     return null;
@@ -19,7 +19,8 @@ export async function accountConfirmations(destination) {
 
 export async function saveConfirmation(body) {
   const result = await postJSON("/me/confirmations", body);
-  if (!result.ok) throw new Error(t(result.status === 409 ? "account.version_changed" : "account.unavailable"));
+  if (!result.ok) throw new Error(localizedError(result.data.detail,
+    result.status === 409 ? "account.version_changed" : "account.unavailable"));
   return result.data;
 }
 

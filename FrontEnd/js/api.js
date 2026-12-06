@@ -1,5 +1,5 @@
 import { authHeaders } from "./auth.js";
-import { localizedError, t } from "./i18n.js";
+import { localizedError, rateLimitMessage, t } from "./i18n.js";
 
 export const BASE = "/api/v1";
 
@@ -26,6 +26,17 @@ export function completeIdempotentOperation(operation) {
   try { sessionStorage.removeItem(operation.storageKey); } catch (_) { /* no-op */ }
 }
 
+function retryAfterSeconds(res) {
+  const value = Number(res.headers.get("Retry-After"));
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export async function readApiData(res) {
+  const data = await res.json().catch(() => ({}));
+  const message = rateLimitMessage(res);
+  return message ? { ...data, detail: message } : data;
+}
+
 export async function postJSON(path, body, idempotencyKey = null, extraHeaders = {}) {
   let headers = { "Content-Type": "application/json", ...extraHeaders };
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
@@ -36,8 +47,8 @@ export async function postJSON(path, body, idempotencyKey = null, extraHeaders =
     credentials: "same-origin",
     body: JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
+  const data = await readApiData(res);
+  return { ok: res.ok, status: res.status, data, retryAfter: retryAfterSeconds(res) };
 }
 
 export async function getJSON(path) {
@@ -45,8 +56,8 @@ export async function getJSON(path) {
     credentials: "same-origin",
     headers: await authHeaders(),
   });
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
+  const data = await readApiData(res);
+  return { ok: res.ok, status: res.status, data, retryAfter: retryAfterSeconds(res) };
 }
 
 export async function deleteJSON(path) {
@@ -55,8 +66,8 @@ export async function deleteJSON(path) {
     credentials: "same-origin",
     headers: await authHeaders(),
   });
-  const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, status: res.status, data };
+  const data = await readApiData(res);
+  return { ok: res.ok, status: res.status, data, retryAfter: retryAfterSeconds(res) };
 }
 
 export class JobCancelledError extends Error {
@@ -74,12 +85,22 @@ export class JobNotFoundError extends Error {
 }
 
 export async function waitForJob(jobId, onProgress = () => {}) {
+  let throttled = 0;
   while (true) {
-    const { ok, status, data } = await getJSON(`/jobs/${jobId}`);
+    const { ok, status, data, retryAfter } = await getJSON(`/jobs/${jobId}`);
     if (status === 404) {
       throw new JobNotFoundError(t("status.job_not_found"));
     }
-    if (!ok) throw new Error(localizedError(data.detail, "status.job_read_failed"));
+    if (!ok) {
+      // A rate limiter or a brief limiter outage must not abort an active job.
+      if ((status === 429 || status === 503) && retryAfter > 0 && throttled < 12) {
+        throttled += 1;
+        await new Promise((resolve) => setTimeout(resolve, Math.max(retryAfter * 1000, 1500)));
+        continue;
+      }
+      throw new Error(localizedError(data.detail, "status.job_read_failed"));
+    }
+    throttled = 0;
     onProgress(data);
     if (data.status === "completed") return data;
     if (data.status === "failed" || data.status === "cancelled") {

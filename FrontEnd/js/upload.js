@@ -1,6 +1,6 @@
 import {
-  BASE, JobCancelledError, beginIdempotentOperation, completeIdempotentOperation,
-  deleteJSON, getJSON, waitForJob,
+  BASE, JobCancelledError, JobNotFoundError, beginIdempotentOperation, completeIdempotentOperation,
+  deleteJSON, getJSON, readApiData, waitForJob,
 } from "./api.js";
 import { state } from "./state.js";
 import {
@@ -16,7 +16,6 @@ let uploadOperation = null;
 let cancellationRequested = false;
 let documentRequestVersion = 0;
 let uploadGateBusy = false;
-const RESTORED_DOCUMENT_KEY = "draftwork:current-document";
 
 function clearUploadUi(fileInput) {
   documentRequestVersion += 1;
@@ -31,14 +30,14 @@ function clearUploadUi(fileInput) {
   document.getElementById("filePill").classList.remove("show");
   setUploadStatus("", "");
   fileInput.value = "";
-  try { sessionStorage.removeItem(RESTORED_DOCUMENT_KEY); } catch (_) { /* no-op */ }
 }
 
 async function loadDocumentSections(documentId, version, options = {}) {
   const response = await getJSON(`/documents/${encodeURIComponent(documentId)}`);
   if (version !== documentRequestVersion || documentId !== state.currentDocId) return false;
   if (!response.ok || response.data.status !== "ready") {
-    showSectionsError(localizedError(response.data.detail, "sections.load_failed"));
+    const detail = response.status >= 500 ? null : response.data.detail;
+    showSectionsError(localizedError(detail, "sections.load_failed"));
     return false;
   }
   return renderSectionsTree(response.data.structure || {}, options);
@@ -53,6 +52,9 @@ function setUploadStage(stage, type = "loading") {
 export function initUpload() {
   const zone = document.getElementById("uploadZone");
   const fileInput = document.getElementById("fileInput");
+  document.addEventListener("draftwork:document-deleted", (event) => {
+    if (event.detail === state.currentDocId) clearUploadUi(fileInput);
+  });
   zone.addEventListener("click", (event) => {
     if (event.target !== fileInput) fileInput.click();
   });
@@ -118,22 +120,6 @@ export function initUpload() {
     });
     if (loaded) state.uploadDone = true;
   });
-  restoreUploadedDocument().catch(() => {});
-}
-
-async function restoreUploadedDocument() {
-  let documentId = "";
-  try { documentId = sessionStorage.getItem(RESTORED_DOCUMENT_KEY) || ""; } catch (_) { return; }
-  if (!documentId || state.currentDocId) return;
-  const version = ++documentRequestVersion;
-  state.currentDocId = documentId;
-  showSectionsLoading();
-  const loaded = await loadDocumentSections(documentId, version);
-  if (version !== documentRequestVersion) return;
-  if (loaded) {
-    state.uploadDone = true;
-    setUploadStage("completed", "success");
-  }
 }
 
 async function handleFile(file) {
@@ -160,8 +146,8 @@ async function handleFile(file) {
     document.getElementById("fileName").textContent = file.name;
     document.getElementById("filePill").classList.add("show");
     await uploadFile(file);
-  } catch (_) {
-    setUploadStatus("error", t("account.unavailable"));
+  } catch (error) {
+    setUploadStatus("error", localizedError(error.message, "account.unavailable"));
   } finally {
     uploadGateBusy = false;
   }
@@ -190,25 +176,27 @@ async function uploadFile(file) {
       signal: uploadController.signal,
     });
     uploadController = null;
-    const data = await res.json();
+    const data = await readApiData(res);
     if (res.ok) {
       if (version !== documentRequestVersion) return;
       completeIdempotentOperation(operation);
       uploadOperation = null;
       state.uploadJobId = data.job_id;
-      setUploadStage("queued");
-      await waitForJob(data.job_id, (job) => {
-        if (version === documentRequestVersion) setUploadStage(job.stage);
-      });
+      if (data.status !== "completed") {
+        setUploadStage("queued");
+        await waitForJob(data.job_id, (job) => {
+          if (version === documentRequestVersion) setUploadStage(job.stage);
+        });
+      }
       if (version !== documentRequestVersion) return;
       setUploadStage("completed", "success");
       state.uploadDone = true;
       state.currentDocId = data.document_id;
-      try { sessionStorage.setItem(RESTORED_DOCUMENT_KEY, data.document_id); } catch (_) { /* no-op */ }
       await loadDocumentSections(data.document_id, version);
     } else {
       if (res.status < 500) completeIdempotentOperation(operation);
-      setUploadStatus("error", localizedError(data.detail, "status.upload_failed"));
+      const detail = data.error?.code === "INGESTION_DAILY_LIMIT" ? data.error.code : data.detail;
+      setUploadStatus("error", localizedError(detail, "status.upload_failed"));
       hideSectionsLoading();
     }
   } catch (e) {
@@ -219,7 +207,9 @@ async function uploadFile(file) {
       clearUploadUi(document.getElementById("fileInput"));
       return;
     }
-    setUploadStatus("error", localizedError(e.message, "status.server_unreachable"));
+    setUploadStatus("error", e instanceof JobNotFoundError
+      ? t("status.upload_failed")
+      : localizedError(e.message, "status.server_unreachable"));
     hideSectionsLoading();
   } finally {
     uploadController = null;

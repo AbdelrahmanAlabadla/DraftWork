@@ -287,6 +287,7 @@ CLERK_PUBLISHABLE_KEY: str | None = _env("CLERK_PUBLISHABLE_KEY")
 CLERK_SECRET_KEY: str | None = _env("CLERK_SECRET_KEY")
 CLERK_JWT_KEY: str | None = _env("CLERK_JWT_KEY")
 CLERK_FRONTEND_API_URL: str | None = _env("CLERK_FRONTEND_API_URL")
+CLERK_WEBHOOK_SIGNING_SECRET: str | None = _env("CLERK_WEBHOOK_SIGNING_SECRET")
 CLERK_AUTHORIZED_PARTIES: tuple[str, ...] = tuple(
     origin.strip()
     for origin in (_env(
@@ -416,6 +417,86 @@ PARSING_TIMEOUT_SECONDS: int = max(
 GENERATION_TIMEOUT_SECONDS: int = max(
     1, int(_env("GENERATION_TIMEOUT_SECONDS", "1300") or "1300")
 )
+# Whole-task ceiling for document ingestion (parse + chunk + embeddings + titles).
+# Kept below the Celery broker visibility timeout so a message is never
+# redelivered while the task is still legitimately running.
+INGESTION_TIMEOUT_SECONDS: int = max(
+    1, int(_env("INGESTION_TIMEOUT_SECONDS", "600") or "600")
+)
+# Default per-request ceiling for LLM stages that do not set their own timeout
+# (planner, generators, catalog compiler, duplicate judge, difficulty).
+LLM_REQUEST_TIMEOUT_SECONDS: int = max(
+    1, int(_env("LLM_REQUEST_TIMEOUT_SECONDS", "350") or "350")
+)
+EMBEDDING_REQUEST_TIMEOUT_SECONDS: int = max(
+    1, int(_env("EMBEDDING_REQUEST_TIMEOUT_SECONDS", "60") or "60")
+)
+EMBEDDING_CONNECT_TIMEOUT_SECONDS: int = max(
+    1, int(_env("EMBEDDING_CONNECT_TIMEOUT_SECONDS", "5") or "5")
+)
+CELERY_VISIBILITY_TIMEOUT_SECONDS: int = max(
+    60, int(_env("CELERY_VISIBILITY_TIMEOUT_SECONDS", "3600") or "3600")
+)
+REDIS_TIMEOUT_SECONDS: int = max(
+    1, int(_env("REDIS_TIMEOUT_SECONDS", "5") or "5")
+)
+
+
+def _rate_limit_redis_url() -> str:
+    """Derive a limiter URL that does not share Celery's logical database."""
+    base = CELERY_BROKER_URL
+    explicit = _env("RATE_LIMIT_REDIS_URL")
+    if explicit:
+        target = urlparse(explicit)
+        broker = urlparse(base)
+        if (
+            target.scheme == broker.scheme and target.scheme in {"redis", "rediss"}
+            and (target.hostname, target.port or 6379) == (broker.hostname, broker.port or 6379)
+            and target.username is None and target.password is None
+            and broker.password is not None
+        ):
+            credentials = broker.netloc.rsplit("@", 1)[0]
+            return target._replace(netloc=f"{credentials}@{target.netloc}").geturl()
+        return explicit
+    if base.rstrip("/").endswith("/0"):
+        return base.rstrip("/")[:-1] + "3"
+    return base
+
+
+# Global API rate limiting. Modes: off, shadow (log only), enforce.
+RATE_LIMIT_MODE: str = (_env("RATE_LIMIT_MODE", "enforce") or "enforce").lower()
+if RATE_LIMIT_MODE not in {"off", "shadow", "enforce"}:
+    raise ValueError("RATE_LIMIT_MODE must be off, shadow, or enforce")
+RATE_LIMIT_REDIS_URL: str = _rate_limit_redis_url()
+RATE_LIMIT_PREFIX: str = _env("RATE_LIMIT_PREFIX", "rl:v1") or "rl:v1"
+RATE_LIMIT_IP_PEPPER: str = _env("RATE_LIMIT_IP_PEPPER", "") or ""
+RATE_LIMIT_CIRCUIT_SECONDS: int = max(
+    1, int(_env("RATE_LIMIT_CIRCUIT_SECONDS", "5") or "5")
+)
+RATE_LIMIT_UPLOAD_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_UPLOAD_PER_MINUTE", "2") or "2"))
+RATE_LIMIT_UPLOAD_PER_HOUR: int = max(1, int(_env("RATE_LIMIT_UPLOAD_PER_HOUR", "6") or "6"))
+RATE_LIMIT_UPLOAD_IP_PER_HOUR: int = max(1, int(_env("RATE_LIMIT_UPLOAD_IP_PER_HOUR", "20") or "20"))
+RATE_LIMIT_EXPORT_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_EXPORT_PER_MINUTE", "4") or "4"))
+RATE_LIMIT_EXPORT_IP_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_EXPORT_IP_PER_MINUTE", "12") or "12"))
+RATE_LIMIT_POLLING_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_POLLING_PER_MINUTE", "240") or "240"))
+RATE_LIMIT_POLLING_IP_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_POLLING_IP_PER_MINUTE", "600") or "600"))
+RATE_LIMIT_RETRIEVAL_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_RETRIEVAL_PER_MINUTE", "120") or "120"))
+RATE_LIMIT_RETRIEVAL_IP_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_RETRIEVAL_IP_PER_MINUTE", "300") or "300"))
+RATE_LIMIT_ACCOUNT_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_ACCOUNT_PER_MINUTE", "60") or "60"))
+RATE_LIMIT_PUBLIC_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_PUBLIC_PER_MINUTE", "60") or "60"))
+RATE_LIMIT_WEBHOOK_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_WEBHOOK_PER_MINUTE", "600") or "600"))
+POSTGRES_CONNECT_TIMEOUT_SECONDS: int = max(
+    1, int(_env("POSTGRES_CONNECT_TIMEOUT_SECONDS", "3") or "3")
+)
+POSTGRES_POOL_TIMEOUT_SECONDS: int = max(
+    1, int(_env("POSTGRES_POOL_TIMEOUT_SECONDS", "3") or "3")
+)
+POSTGRES_POOL_MAX_SIZE: int = max(
+    1, min(50, int(_env("POSTGRES_POOL_MAX_SIZE", "5") or "5"))
+)
+POSTGRES_STATEMENT_TIMEOUT_SECONDS: int = max(
+    0, int(_env("POSTGRES_STATEMENT_TIMEOUT_SECONDS", "30") or "30")
+)
 MAX_CONTENT_REPAIR_CALLS_PER_SLOT: int = max(
     1, int(_env("MAX_CONTENT_REPAIR_CALLS_PER_SLOT", "8") or "8")
 )
@@ -426,6 +507,16 @@ MAX_COMPLETION_ATTEMPTS_PER_SLOT: int = max(
     1, int(_env("MAX_COMPLETION_ATTEMPTS_PER_SLOT", "3") or "3")
 )
 JOB_HEARTBEAT_SECONDS: int = max(5, int(_env("JOB_HEARTBEAT_SECONDS", "30") or "30"))
+# Celery task retry policy (whole-task retries, separate from provider retries).
+TASK_RETRY_DELAY_SECONDS: int = max(
+    1, int(_env("TASK_RETRY_DELAY_SECONDS", "15") or "15")
+)
+INGESTION_MAX_RETRIES: int = max(
+    0, min(5, int(_env("INGESTION_MAX_RETRIES", "2") or "2"))
+)
+GENERATION_MAX_RETRIES: int = max(
+    0, min(5, int(_env("GENERATION_MAX_RETRIES", "1") or "1"))
+)
 JOB_STALE_AFTER_SECONDS: int = max(
     GENERATION_TIMEOUT_SECONDS + 30,
     int(_env("JOB_STALE_AFTER_SECONDS", "1330") or "1330"),
@@ -443,6 +534,11 @@ TEMP_EXPORT_RETENTION_SECONDS: int = max(
 CLEANUP_BATCH_SIZE: int = max(
     1, min(1000, int(_env("CLEANUP_BATCH_SIZE", "100") or "100"))
 )
+DIAGNOSTIC_FILE_RETENTION_DAYS: int = max(1, int(_env("DIAGNOSTIC_FILE_RETENTION_DAYS", "1")))
+LLM_EXCERPT_RETENTION_DAYS: int = max(1, int(_env("LLM_EXCERPT_RETENTION_DAYS", "7")))
+EXAM_CHECKPOINT_RETENTION_DAYS: int = max(1, int(_env("EXAM_CHECKPOINT_RETENTION_DAYS", "30")))
+UNREFERENCED_CACHE_RETENTION_DAYS: int = max(1, int(_env("UNREFERENCED_CACHE_RETENTION_DAYS", "7")))
+ERASURE_RECEIPT_RETENTION_DAYS: int = max(1, int(_env("ERASURE_RECEIPT_RETENTION_DAYS", "90")))
 
 # PostgreSQL is the durable source for evaluation history.  It is optional at
 # runtime so a telemetry outage never prevents the core exam-generation flow.
@@ -524,6 +620,22 @@ def validate_runtime_config() -> None:
         problems.append("CELERY_BROKER_URL requires Redis authentication in production. Set REDIS_PASSWORD or a broker URL with credentials")
     if placeholder(LLAMA_PARSE_API):
         problems.append("LLAMA_PARSE_API is required")
+    if INGESTION_TIMEOUT_SECONDS >= CELERY_VISIBILITY_TIMEOUT_SECONDS:
+        problems.append(
+            "INGESTION_TIMEOUT_SECONDS must be below CELERY_VISIBILITY_TIMEOUT_SECONDS"
+        )
+    if GENERATION_TIMEOUT_SECONDS >= CELERY_VISIBILITY_TIMEOUT_SECONDS:
+        problems.append(
+            "GENERATION_TIMEOUT_SECONDS must be below CELERY_VISIBILITY_TIMEOUT_SECONDS"
+        )
+    if PDF_EXPORT_TIMEOUT_SECONDS > PDF_EXPORT_TOTAL_TIMEOUT_SECONDS:
+        problems.append(
+            "PDF_EXPORT_TIMEOUT_SECONDS must not exceed PDF_EXPORT_TOTAL_TIMEOUT_SECONDS"
+        )
+    if RATE_LIMIT_MODE != "off" and placeholder(RATE_LIMIT_IP_PEPPER):
+        problems.append(
+            "RATE_LIMIT_IP_PEPPER must be a non-placeholder secret when rate limiting is enabled"
+        )
     if placeholder(METRICS_TOKEN) or len(METRICS_TOKEN or "") < 24:
         problems.append("METRICS_TOKEN must contain at least 24 characters")
     if placeholder(CLERK_PUBLISHABLE_KEY):
@@ -704,68 +816,3 @@ TITLE_REVIEW_POLISH_MIN: int = int(_env("TITLE_REVIEW_POLISH_MIN", "4") or "4")
 # many extra candidate batches are tried before the deterministic fallback.
 TITLE_REVIEW_CANDIDATES: int = int(_env("TITLE_REVIEW_CANDIDATES", "4") or "4")
 TITLE_REVIEW_RETRIES: int = int(_env("TITLE_REVIEW_RETRIES", "1") or "1")
-
-CLERK_WEBHOOK_SIGNING_SECRET: str | None = _env("CLERK_WEBHOOK_SIGNING_SECRET")
-DIAGNOSTIC_FILE_RETENTION_DAYS: int = max(1, int(_env("DIAGNOSTIC_FILE_RETENTION_DAYS", "1")))
-LLM_EXCERPT_RETENTION_DAYS: int = max(1, int(_env("LLM_EXCERPT_RETENTION_DAYS", "7")))
-EXAM_CHECKPOINT_RETENTION_DAYS: int = max(1, int(_env("EXAM_CHECKPOINT_RETENTION_DAYS", "30")))
-UNREFERENCED_CACHE_RETENTION_DAYS: int = max(1, int(_env("UNREFERENCED_CACHE_RETENTION_DAYS", "7")))
-ERASURE_RECEIPT_RETENTION_DAYS: int = max(1, int(_env("ERASURE_RECEIPT_RETENTION_DAYS", "90")))
-
-SENSITIVE_DIAGNOSTICS: bool = _env_bool("SENSITIVE_DIAGNOSTICS", not IS_PRODUCTION)
-
-# Whole-task ceiling for document ingestion (parse + chunk + embeddings + titles).
-# Kept below the Celery broker visibility timeout so a message is never
-# redelivered while the task is still legitimately running.
-INGESTION_TIMEOUT_SECONDS: int = max(
-    1, int(_env("INGESTION_TIMEOUT_SECONDS", "600") or "600")
-)
-# Default per-request ceiling for LLM stages that do not set their own timeout
-# (planner, generators, catalog compiler, duplicate judge, difficulty).
-LLM_REQUEST_TIMEOUT_SECONDS: int = max(
-    1, int(_env("LLM_REQUEST_TIMEOUT_SECONDS", "350") or "350")
-)
-EMBEDDING_REQUEST_TIMEOUT_SECONDS: int = max(
-    1, int(_env("EMBEDDING_REQUEST_TIMEOUT_SECONDS", "60") or "60")
-)
-EMBEDDING_CONNECT_TIMEOUT_SECONDS: int = max(
-    1, int(_env("EMBEDDING_CONNECT_TIMEOUT_SECONDS", "5") or "5")
-)
-CELERY_VISIBILITY_TIMEOUT_SECONDS: int = max(
-    60, int(_env("CELERY_VISIBILITY_TIMEOUT_SECONDS", "3600") or "3600")
-)
-REDIS_TIMEOUT_SECONDS: int = max(
-    1, int(_env("REDIS_TIMEOUT_SECONDS", "5") or "5")
-)
-
-
-POSTGRES_CONNECT_TIMEOUT_SECONDS: int = max(
-    1, int(_env("POSTGRES_CONNECT_TIMEOUT_SECONDS", "3") or "3")
-)
-POSTGRES_POOL_TIMEOUT_SECONDS: int = max(
-    1, int(_env("POSTGRES_POOL_TIMEOUT_SECONDS", "3") or "3")
-)
-POSTGRES_POOL_MAX_SIZE: int = max(
-    1, min(50, int(_env("POSTGRES_POOL_MAX_SIZE", "5") or "5"))
-)
-POSTGRES_STATEMENT_TIMEOUT_SECONDS: int = max(
-    0, int(_env("POSTGRES_STATEMENT_TIMEOUT_SECONDS", "30") or "30")
-)
-MAX_CONTENT_REPAIR_CALLS_PER_SLOT: int = max(
-    1, int(_env("MAX_CONTENT_REPAIR_CALLS_PER_SLOT", "8") or "8")
-)
-MAX_FAILED_REPAIR_ATTEMPTS_PER_SLOT: int = max(
-    1, int(_env("MAX_FAILED_REPAIR_ATTEMPTS_PER_SLOT", "3") or "3")
-)
-
-INGESTION_MAX_RETRIES: int = max(
-    0, min(5, int(_env("INGESTION_MAX_RETRIES", "2") or "2"))
-)
-
-GENERATION_MAX_RETRIES: int = max(
-    0, min(5, int(_env("GENERATION_MAX_RETRIES", "1") or "1"))
-)
-
-TASK_RETRY_DELAY_SECONDS: int = max(
-    1, int(_env("TASK_RETRY_DELAY_SECONDS", "15") or "15")
-)

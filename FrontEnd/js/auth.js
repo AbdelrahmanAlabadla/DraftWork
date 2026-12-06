@@ -1,4 +1,4 @@
-import { t, uiLanguage } from "./i18n.js";
+import { rateLimitMessage, t, uiLanguage } from "./i18n.js";
 import { destinationLink, safeDestination } from "./auth-destination.js";
 
 const AUTH_CONFIG_URL = "/api/v1/auth/config";
@@ -28,7 +28,7 @@ export async function initClerk() {
   if (clerkPromise) return clerkPromise;
   clerkPromise = (async () => {
     const response = await fetch(AUTH_CONFIG_URL, { credentials: "same-origin" });
-    if (!response.ok) throw new Error("Could not load authentication configuration");
+    if (!response.ok) throw new Error(rateLimitMessage(response) || t("account.unavailable"));
     const config = await response.json();
     if (!config.enabled || !config.publishable_key) return null;
 
@@ -50,7 +50,10 @@ export async function initClerk() {
       afterSignOutUrl: "/",
     });
     return window.Clerk;
-  })();
+  })().catch(error => {
+    clerkPromise = null;
+    throw error;
+  });
   return clerkPromise;
 }
 
@@ -73,7 +76,7 @@ export async function claimSession() {
     headers: await authHeaders(),
     credentials: "same-origin",
   });
-  if (!response.ok) throw new Error("Could not attach this DraftWork session to your account");
+  if (!response.ok) throw new Error(rateLimitMessage(response) || t("account.unavailable"));
   lastClaimedSessionId = clerk.session.id;
   return true;
 }

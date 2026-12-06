@@ -385,8 +385,6 @@ const STRINGS = {
 
 const accountStrings = {
   en: {
-    "account.ingestion_daily_limit": "Your daily allowance for new document uploads is exhausted. It resets at midnight UTC.",
-    "account.generation_retry_daily_limit": "Your daily allowance for generation retries is exhausted. It resets at midnight UTC.",
     "legal.navigation": "Legal",
     "legal.terms": "Terms and Conditions",
     "legal.privacy": "Privacy Policy",
@@ -442,10 +440,13 @@ const accountStrings = {
     "account.ai_hide": "Don't show this message again",
     "account.ai_agree": "I Understand",
     "account.reselect": "Choose your PDF again to upload it.",
+    "account.rate_limited": "Too many requests. Please wait a moment and try again.",
+    "account.rate_limited_wait": "Too many requests. You can try again in {seconds} s.",
+    "account.ingestion_daily_limit": "Your daily allowance for new document uploads is exhausted. It resets at midnight UTC.",
+    "account.generation_retry_daily_limit": "Your daily allowance for generation retries is exhausted. It resets at midnight UTC.",
+    "account.rate_limited_unavailable": "The service is briefly busy. Please try again shortly.",
   },
   ar: {
-    "account.ingestion_daily_limit": "استنفدت الحد اليومي لرفع المستندات الجديدة. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
-    "account.generation_retry_daily_limit": "استنفدت الحد اليومي لمحاولات إعادة إنشاء الاختبارات. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
     "legal.navigation": "المستندات القانونية",
     "legal.terms": "الشروط والأحكام",
     "legal.privacy": "سياسة الخصوصية",
@@ -501,6 +502,11 @@ const accountStrings = {
     "account.ai_hide": "لا تعرض هذه الرسالة مرة أخرى",
     "account.ai_agree": "أفهم ذلك",
     "account.reselect": "اختر ملف PDF مرة أخرى لرفعه.",
+    "account.rate_limited": "طلبات كثيرة جدًا. يرجى الانتظار قليلًا ثم المحاولة مرة أخرى.",
+    "account.rate_limited_wait": "طلبات كثيرة جدًا. يمكنك إعادة المحاولة بعد {seconds} ثانية.",
+    "account.ingestion_daily_limit": "استنفدت الحد اليومي لرفع المستندات الجديدة. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
+    "account.generation_retry_daily_limit": "استنفدت الحد اليومي لمحاولات إعادة إنشاء الاختبارات. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
+    "account.rate_limited_unavailable": "الخدمة مشغولة مؤقتًا. يرجى المحاولة بعد قليل.",
   },
 };
 
@@ -524,13 +530,7 @@ export function t(key, params) {
   return text;
 }
 
-const admissionErrors = {
-  INGESTION_DAILY_LIMIT: "account.ingestion_daily_limit",
-  GENERATION_RETRY_DAILY_LIMIT: "account.generation_retry_daily_limit",
-};
-
 export function localizedError(detail, fallbackKey, params) {
-  if (admissionErrors[detail]) return t(admissionErrors[detail]);
   const message = String(detail || "").trim();
   const accountErrors = {
     authentication_required: "account.sign_in_required",
@@ -541,12 +541,27 @@ export function localizedError(detail, fallbackKey, params) {
     copyright_confirmation_required: "account.copyright_title",
     ai_disclosure_required: "account.ai_title",
     confirmation_version_changed: "account.version_changed",
+    rate_limited: "account.rate_limited",
+    INGESTION_DAILY_LIMIT: "account.ingestion_daily_limit",
+    GENERATION_RETRY_DAILY_LIMIT: "account.generation_retry_daily_limit",
+    rate_limiter_unavailable: "account.rate_limited_unavailable",
   };
   if (Object.hasOwn(accountErrors, message)) return t(accountErrors[message]);
   if (current === "ar") {
     return /[\u0600-\u06ff]/.test(message) ? message : t(fallbackKey, params);
   }
   return message || t(fallbackKey, params);
+}
+
+export function rateLimitMessage(response) {
+  if (response.status !== 429) return null;
+  const seconds = Number(response.headers.get("Retry-After"));
+  return Number.isFinite(seconds) && seconds > 0
+    ? t("account.rate_limited_wait", {
+      seconds: new Intl.NumberFormat(uiLanguage() === "ar" ? "ar-u-nu-arab" : "en")
+        .format(Math.ceil(seconds)),
+    })
+    : null;
 }
 
 export function stageLabel(stage) {

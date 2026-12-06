@@ -22,6 +22,7 @@ from app.api.clerk_webhooks import router as clerk_webhook_router
 from app.api.evaluation_routes import router as evaluation_router
 from app.api.job_routes import router as job_router
 from app.api.routes import router
+from app.api.rate_limit import RateLimitMiddleware
 from app.api.security_headers import SecurityHeadersMiddleware
 from app.api.session_middleware import SessionMiddleware
 from app.logging_conf import configure_logging, get_logger, set_request_id
@@ -56,13 +57,18 @@ app = FastAPI(
     telemetry={"logs": False},
 )
 
+app.add_middleware(RateLimitMiddleware, key_scope="account")
 app.add_middleware(SessionMiddleware)
+# IP backstops run before SessionMiddleware so unauthenticated endpoints and
+# expensive paths are capped before Clerk token verification or database work.
+app.add_middleware(RateLimitMiddleware, key_scope="ip")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(config.CORS_ALLOW_ORIGINS),
     allow_credentials=True,
     allow_methods=list(config.CORS_ALLOW_METHODS),
     allow_headers=list(config.CORS_ALLOW_HEADERS),
+    expose_headers=["Retry-After"],
 )
 if config.IS_PRODUCTION:
     app.add_middleware(HTTPSRedirectMiddleware)
@@ -102,14 +108,22 @@ async def request_logging(request: Request, call_next):
         response = await call_next(request)
         elapsed = time.perf_counter() - start
         response.headers["X-Request-ID"] = request_id
-        get_logger("API").info(
-            "Request completed | method=%s | path=%s | status=%d | time=%.3fs",
-            request.method,
-            request.url.path,
-            response.status_code,
-            elapsed,
-        )
-        route_path = getattr(request.scope.get("route"), "path", request.url.path)
+        limited_endpoint = getattr(request.state, "rate_limit_endpoint", None)
+        if limited_endpoint is None:
+            get_logger("API").info(
+                "Request completed | method=%s | path=%s | status=%d | time=%.3fs",
+                request.method,
+                request.url.path,
+                response.status_code,
+                elapsed,
+                extra={
+                    "event": "http_request_completed",
+                    "operation": request.method,
+                    "status_code": response.status_code,
+                    "duration_ms": int(elapsed * 1000),
+                },
+            )
+        route_path = limited_endpoint or getattr(request.scope.get("route"), "path", request.url.path)
         increment(
             "genexam_http_requests",
             method=request.method,
@@ -145,7 +159,6 @@ async def request_logging(request: Request, call_next):
             path=request.url.path,
             status=500,
         )
-        headers = {"X-Request-ID": request_id}
         return JSONResponse(
             status_code=500,
             content=public_error_payload(
@@ -154,7 +167,7 @@ async def request_logging(request: Request, call_next):
                 request_id,
                 retryable=True,
             ),
-            headers=headers,
+            headers={"X-Request-ID": request_id},
         )
     finally:
         set_request_id("-")
@@ -255,5 +268,5 @@ def root() -> dict[str, object]:
     }
 
 
-# Wrap framework-generated error responses as well as normal routes.
+# Wrap the complete stack to cover Starlette-generated error responses too.
 application = SecurityHeadersMiddleware(app)
