@@ -257,9 +257,9 @@ function initGenerate() {
         if (!consent) { btn.disabled = false; return; }
         if (consent.suppress) await saveConfirmation({ kind: "ai", version: disclosure.ai_version });
       }
-    } catch (_) {
+    } catch (error) {
       btn.disabled = false;
-      alert(t("account.unavailable"));
+      alert(localizedError(error.message, "account.unavailable"));
       return;
     }
     cancellationRequested = false;
@@ -351,7 +351,8 @@ function initGenerate() {
         }
       } else {
         if (status < 500) completeIdempotentOperation(operation);
-        const message = localizedError(data.detail, "status.unknown_error");
+        const detail = data.error?.code === "GENERATION_RETRY_DAILY_LIMIT" ? data.error.code : data.detail;
+        const message = localizedError(detail, "status.unknown_error");
         renderGenerationFailure(message);
         alert(t("status.generation_failed", { detail: message }));
       }

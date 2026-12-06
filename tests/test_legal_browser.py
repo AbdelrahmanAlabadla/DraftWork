@@ -1,3 +1,4 @@
+import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,7 +56,9 @@ class AccountAPI:
                 window.Clerk = {{
                     isSignedIn: {str(self.signed_in).lower()},
                     session: {{id: "fake-session", getToken: async () => "offline-session"}},
-                    load: async () => {{}}, addListener: () => {{}}, mountUserButton: () => {{}},
+                    load: async () => {{}},
+                    addListener: (listener) => {{ window.offlineClerkListener = listener; }},
+                    mountUserButton: (_, options) => {{ window.accountMenu = options; }},
                     mountSignIn: (root, options) => {{
                         window.authOptions = options;
                         const link = document.createElement("a");
@@ -107,6 +110,92 @@ class AccountAPI:
         if path.endswith("/exams/exam"):
             return route.fulfill(json={"exams": [], "metadata": {}})
         return route.fulfill(json={})
+
+
+def test_clerk_user_button_signout_posts_same_origin_reset(site, browser):
+    page = browser.new_page()
+    api = AccountAPI(page, site, signed_in=True)
+    api.state.update(legal_accepted=True, copyright_confirmed=True)
+    page.goto(site)
+    page.wait_for_function("Boolean(window.offlineClerkListener)")
+    with page.expect_request(lambda request: request.url.endswith("/auth/session/reset")) as pending:
+        page.evaluate("""async () => {
+            window.Clerk.isSignedIn = false;
+            window.Clerk.session = null;
+            await window.offlineClerkListener();
+        }""")
+    request = pending.value
+    assert request.method == "POST"
+    assert request.header_value("origin") == site
+    assert request.header_value("authorization") is None
+    page.close()
+
+
+@pytest.mark.parametrize(("width", "language"), [(1440, "en"), (390, "ar")])
+def test_account_management_pages_keep_confirmed_deletion_in_draftwork(site, browser, width, language):
+    page = browser.new_page(viewport={"width": width, "height": 800})
+    AccountAPI(page, site, signed_in=True).state.update(legal_accepted=True, copyright_confirmed=True)
+    page.add_init_script(f"localStorage.setItem('ui_lang', '{language}')")
+    deleted = []
+
+    def documents(route):
+        assert route.request.headers["authorization"] == "Bearer offline-session"
+        route.fulfill(json={"documents": [{"filename": "<b>source.pdf</b>", "document_id": "doc"}]})
+
+    def delete(route):
+        assert route.request.method == "DELETE"
+        assert route.request.headers["authorization"] == "Bearer offline-session"
+        deleted.append(urlsplit(route.request.url).path)
+        route.fulfill(status=409, json={"detail": "deletion_wait_for_jobs"})
+
+    page.route("**/api/v1/documents", documents)
+    page.route("**/api/v1/documents/doc", delete)
+    page.route("**/api/v1/me", delete)
+    page.goto(site)
+    page.wait_for_function("Boolean(window.accountMenu)")
+    assert page.evaluate("accountMenu.customMenuItems.map(item => item.label)") == [
+        "manageAccount", "My Exams" if language == "en" else "اختباراتي", "signOut",
+    ]
+    assert page.evaluate("accountMenu.userProfileProps.appearance.elements.profileSection__danger.display") == "none"
+    assert page.evaluate("accountMenu.userProfileProps.customPages.slice(0, 2).map(item => item.label)") == ["account", "security"]
+    page.evaluate("""() => {
+        const host = document.createElement("div");
+        host.id = "offline-clerk-profile";
+        host.style.maxWidth = "min(480px, calc(100vw - 32px))";
+        document.body.prepend(host);
+        accountMenu.userProfileProps.customPages.find(item => item.url === "draftwork-documents").mount(host);
+    }""")
+    host = page.locator("#offline-clerk-profile")
+    expect(host.locator("section")).to_have_attribute("dir", "rtl" if language == "ar" else "ltr")
+    expect(host.get_by_text("<b>source.pdf</b>", exact=True)).to_be_visible()
+    assert host.evaluate("node => node.scrollWidth <= node.clientWidth")
+    page.once("dialog", lambda dialog: dialog.dismiss())
+    host.get_by_role("button").click()
+    assert not deleted
+    page.once("dialog", lambda dialog: dialog.accept())
+    host.get_by_role("button").click()
+    expect(host.get_by_role("status")).not_to_be_empty()
+    assert deleted == ["/api/v1/documents/doc"]
+
+    page.evaluate("""() => {
+        const host = document.querySelector("#offline-clerk-profile");
+        accountMenu.userProfileProps.customPages.find(item => item.url === "draftwork-documents").unmount(host);
+        accountMenu.userProfileProps.customPages.find(item => item.url === "draftwork-delete-account").mount(host);
+    }""")
+    expect(host.locator(".account-profile-danger")).to_be_visible()
+    assert host.evaluate("node => node.scrollWidth <= node.clientWidth")
+    confirmations = []
+
+    def confirm(dialog):
+        confirmations.append(dialog.message)
+        dialog.accept()
+
+    page.once("dialog", confirm)
+    host.get_by_role("button").click()
+    expect(host.get_by_role("status")).not_to_be_empty()
+    assert deleted[-1] == "/api/v1/me"
+    assert confirmations and confirmations[0].isascii() == (language == "en")
+    page.close()
 
 
 def test_public_documents_switch_to_arabic_at_mobile_width(site, browser):
@@ -240,6 +329,22 @@ def test_upload_can_reselect_same_file_during_copyright_dismissal(site, browser)
     assert api.state["copyright_confirmed"]
 
 
+@pytest.mark.parametrize("language,expected", [("en", "in 17 s."), ("ar", "بعد ١٧ ثانية")])
+def test_upload_rate_limit_shows_localized_retry_time(site, browser, language, expected):
+    page = browser.new_page()
+    page.add_init_script(f"localStorage.setItem('ui_lang', '{language}')")
+    api = AccountAPI(page, site, signed_in=True)
+    api.state.update(legal_accepted=True, copyright_confirmed=True)
+    page.route("**/api/v1/documents", lambda route: route.fulfill(
+        status=429, headers={"Retry-After": "17"}, json={"detail": "rate_limited"},
+    ))
+    page.goto(site)
+    page.locator("#fileInput").set_input_files({
+        "name": "lesson.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-test",
+    })
+    expect(page.locator("#uploadMsg")).to_contain_text(expected)
+
+
 def test_upload_and_exam_dialogs_only_dispatch_after_confirmation(site, browser):
     page = browser.new_page()
     api = AccountAPI(page, site)
@@ -284,8 +389,157 @@ def test_upload_and_exam_dialogs_only_dispatch_after_confirmation(site, browser)
     assert api.generations == 3
     expect(dialog).to_have_count(0)
     page.reload()
-    page.locator(".section-check").check()
+    expect(page.locator(".section-check")).to_have_count(0)
     page.locator("#fileInput").set_input_files(pdf)
     expect(page.locator(".section-check")).to_have_count(1)
+    assert api.uploads == 2
     assert api.state["copyright_confirmed"]
     expect(dialog).to_have_count(0)
+
+
+# Records in sessionStorage whether the consent gate was ever revealed. Runs
+# before any page script and survives same-origin navigation, so a test can prove
+# an already-accepted user never saw the form even while being redirected.
+GATE_VISIBILITY_PROBE = """
+document.addEventListener("DOMContentLoaded", () => {
+  const gate = document.getElementById("legalGate");
+  if (!gate) return;
+  const mark = () => {
+    if (!gate.hidden) sessionStorage.setItem("dw_consent_gate_shown", "1");
+  };
+  new MutationObserver(mark).observe(gate, { attributes: true, attributeFilter: ["hidden"] });
+  mark();
+});
+"""
+
+
+def consent_gate_was_painted(page):
+    return page.evaluate("sessionStorage.getItem('dw_consent_gate_shown')") == "1"
+
+
+def main_frame_navigations(page):
+    visited = []
+    page.on("framenavigated", lambda frame: visited.append(frame.url) if frame is page.main_frame else None)
+    return visited
+
+
+def test_sign_up_page_sends_returning_sign_in_to_the_destination(site, browser):
+    page = browser.new_page()
+    AccountAPI(page, site)
+    page.goto(site + "/sign-up.html?redirect_url=%2Fevaluation%2F")
+    page.wait_for_function("window.authOptions")
+    assert page.evaluate("window.authOptions.signInForceRedirectUrl") == "/evaluation/"
+    assert "/legal-accept.html" in page.evaluate("window.authOptions.forceRedirectUrl")
+
+
+def test_accepted_returning_user_skips_consent_page(site, browser):
+    page = browser.new_page()
+    page.add_init_script(GATE_VISIBILITY_PROBE)
+    api = AccountAPI(page, site, signed_in=True)
+    api.state["legal_accepted"] = True
+    visited = main_frame_navigations(page)
+    page.goto(site + "/sign-in.html?redirect_url=%2F%23generateBtn")
+    page.wait_for_url(site + "/#generateBtn")
+    assert not any("/legal-accept.html" in url for url in visited)
+    assert not consent_gate_was_painted(page)
+    expect(page.locator("#legalConsent")).to_have_count(0)
+
+
+def test_accepted_returning_user_skips_consent_page_for_dashboard(site, browser):
+    page = browser.new_page()
+    page.add_init_script(GATE_VISIBILITY_PROBE)
+    api = AccountAPI(page, site, signed_in=True)
+    api.admin = True
+    api.state["legal_accepted"] = True
+    visited = main_frame_navigations(page)
+    page.goto(site + "/sign-in.html?redirect_url=%2Fevaluation%2Freports.html%3Fdays%3D7")
+    page.wait_for_url(site + "/evaluation/reports.html?days=7")
+    assert not any("/legal-accept.html" in url for url in visited)
+    assert not consent_gate_was_painted(page)
+
+
+def test_accepted_direct_visit_redirects_without_painting_the_form(site, browser):
+    page = browser.new_page()
+    page.add_init_script(GATE_VISIBILITY_PROBE)
+    api = AccountAPI(page, site, signed_in=True)
+    api.state["legal_accepted"] = True
+    page.goto(site + "/legal-accept.html?redirect_url=%2F%23generateBtn")
+    page.wait_for_url(site + "/#generateBtn")
+    assert not consent_gate_was_painted(page)
+
+
+def test_consent_form_stays_hidden_until_status_is_confirmed(site, browser):
+    page = browser.new_page()
+    api = AccountAPI(page, site, signed_in=True)
+    held = []
+
+    def hold(route):
+        held.append(route)
+
+    page.route("**/api/v1/me/confirmations", hold)
+    page.goto(site + "/legal-accept.html?redirect_url=%2F%23generateBtn")
+    expect(page.locator("#legalGate")).to_be_hidden()
+    expect(page.locator("#legalStatus")).to_be_visible()
+    deadline = time.monotonic() + 10
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(25)
+    assert held, "the confirmation request never started"
+    assert not api.state["legal_accepted"]
+    held[0].fulfill(json=api.state)
+    expect(page.locator("#legalGate")).to_be_visible()
+    expect(page.locator("#legalConsent")).to_be_visible()
+    expect(page.locator("#legalStatus")).to_have_text("")
+
+
+def test_unaccepted_user_accepts_then_reaches_the_destination(site, browser):
+    page = browser.new_page()
+    api = AccountAPI(page, site, signed_in=True)
+    page.goto(site + "/legal-accept.html?redirect_url=%2F%23generateBtn")
+    consent = page.locator("#legalConsent")
+    expect(consent).to_be_visible()
+    assert not api.state["legal_accepted"]
+    consent.locator("input").nth(0).check()
+    consent.locator("input").nth(1).check()
+    consent.locator("button").click()
+    page.wait_for_url(site + "/#generateBtn")
+    assert api.state["legal_accepted"]
+
+
+def test_unaccepted_returning_user_is_gated_before_upload(site, browser):
+    page = browser.new_page()
+    api = AccountAPI(page, site, signed_in=True)
+    page.goto(site)
+    page.locator("#fileInput").set_input_files(
+        {"name": "lesson.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-test"}
+    )
+    page.wait_for_url(f"{site}/legal-accept.html?redirect_url=%2F%23uploadZone")
+    expect(page.locator("#legalConsent")).to_be_visible()
+    assert api.uploads == 0
+
+
+def test_signed_out_visitor_is_asked_to_sign_in_without_the_consent_form(site, browser):
+    page = browser.new_page()
+    AccountAPI(page, site)
+    page.goto(site + "/legal-accept.html?redirect_url=%2F%23generateBtn")
+    sign_in = page.locator("#legalSignIn")
+    expect(sign_in).to_be_visible()
+    expect(sign_in).to_have_attribute("href", "/sign-in.html?redirect_url=%2F%23generateBtn")
+    expect(page.locator("#legalStatus")).to_have_text("Sign in to continue.")
+    expect(page.locator("#legalGate")).to_be_hidden()
+
+
+def test_consent_page_is_localized_in_arabic(site, browser):
+    page = browser.new_page(viewport={"width": 390, "height": 760})
+    api = AccountAPI(page, site, signed_in=True)
+    page.goto(site + "/legal-accept.html?redirect_url=%2F%23generateBtn")
+    page.locator("#langSwitch").click()
+    expect(page.locator("html")).to_have_attribute("dir", "rtl")
+    expect(page.locator("html")).to_have_attribute("lang", "ar")
+    expect(page.locator("#legalGate h1")).to_have_text("مراجعة مستندات DraftWork القانونية")
+    consent = page.locator("#legalConsent")
+    expect(consent).to_be_visible()
+    consent.locator("input").nth(0).check()
+    consent.locator("input").nth(1).check()
+    consent.locator("button").click()
+    page.wait_for_url(site + "/#generateBtn")
+    assert api.state["legal_accepted"]

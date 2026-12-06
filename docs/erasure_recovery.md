@@ -16,3 +16,7 @@ The application commits erasure intents and receipts to PostgreSQL. Completed re
 4. Resume traffic only after reconciling all post-snapshot erasures. If the latest journal is unavailable, or the snapshot predates available receipts, keep the restore quarantined and reconcile against the remaining authorized records before serving it.
 
 The isolated rehearsal used `pg_dump` before erasure and `pg_restore` into a separate database. The dry run preserved the restored rows. Applying the journal fenced the erased account, removed the restored document, kept the unrelated account, and drained the replayed queue. No identity API was called.
+
+## Clerk user self-deletion
+
+For each DraftWork Clerk instance, open **User & authentication → User model → User permissions** and turn off **Allow users to delete their accounts**. Verify the permission is disabled for existing as well as new users. DraftWork's Delete Account page sends the confirmed request to its authenticated erasure endpoint. The Clerk appearance setting hides its in-app danger section for UI consistency. The Clerk permission blocks Frontend API self-deletion and applies outside DraftWork's UI, including the Account Portal. Keep the signed `user.deleted` webhook active for administrator-initiated Clerk deletions. [Clerk user permissions](https://clerk.com/docs/guides/configure/auth-strategies/sign-up-sign-in-options#user-model)

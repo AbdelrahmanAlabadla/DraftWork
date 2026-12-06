@@ -1,7 +1,24 @@
 import { rateLimitMessage, t, uiLanguage } from "./i18n.js";
 import { destinationLink, safeDestination } from "./auth-destination.js";
+import { mountAccountDeletion, mountDocuments } from "./data-lifecycle.js";
 
 const AUTH_CONFIG_URL = "/api/v1/auth/config";
+const ACCOUNT_APPEARANCE = {
+  variables: {
+    colorBackground: "var(--surface)",
+    colorNeutral: "var(--text)",
+    colorForeground: "var(--text)",
+    colorMutedForeground: "var(--muted)",
+    colorBorder: "var(--border)",
+    colorInput: "var(--surface2)",
+    colorInputForeground: "var(--text)",
+    colorPrimary: "var(--accent)",
+    colorPrimaryForeground: "var(--bg)",
+    colorDanger: "var(--danger)",
+    fontFamily: "inherit",
+    borderRadius: "10px",
+  },
+};
 let clerkPromise = null;
 let lastClaimedSessionId = null;
 
@@ -102,6 +119,19 @@ function renderNavigation(clerk) {
   if (clerk?.isSignedIn && mount && !mount.childElementCount) {
     clerk.mountUserButton(mount, {
       afterSignOutUrl: "/",
+      appearance: ACCOUNT_APPEARANCE,
+      userProfileProps: {
+        appearance: {
+          ...ACCOUNT_APPEARANCE,
+          elements: { profileSection__danger: { display: "none" } },
+        },
+        customPages: [
+          { label: "account" },
+          { label: "security" },
+          accountPage("draftwork-documents", t("deletion.documents_section"), "▤", mountDocuments),
+          accountPage("draftwork-delete-account", t("deletion.account_section"), "×", mountAccountDeletion),
+        ],
+      },
       customMenuItems: [
         { label: "manageAccount" },
         {
@@ -116,6 +146,17 @@ function renderNavigation(clerk) {
       ],
     });
   }
+}
+
+function accountPage(url, label, icon, mount) {
+  return {
+    url,
+    label,
+    mountIcon: (host) => { host.textContent = icon; },
+    unmountIcon: (host) => { host.textContent = ""; },
+    mount,
+    unmount: (host) => host.replaceChildren(),
+  };
 }
 
 export async function initAuthNavigation() {

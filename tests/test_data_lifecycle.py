@@ -200,3 +200,45 @@ def test_openai_response_storage_opt_out(monkeypatch):
     result = asyncio.run(OpenAIClient()._sdk_request(timeout=10, input="sample"))
     assert result["store"] is False
     assert result["input"] == "sample"
+
+
+@pytest.mark.parametrize(("language", "button", "confirmation"), [
+    ("en", "Delete document", "Permanently delete this PDF"),
+    ("ar", "حذف المستند", "هل تريد حذف ملف PDF"),
+])
+def test_document_deletion_requires_localized_confirmation(site, browser, language, button, confirmation):
+    page = browser.new_page()
+    page.add_init_script(f"localStorage.setItem('ui_lang', '{language}')")
+    AccountAPI(page, site, signed_in=True)
+    document_id = str(uuid.uuid4())
+    requested = []
+    page.route("**/api/v1/documents", lambda route: route.fulfill(
+        json={"documents": [{"document_id": document_id, "filename": "sample.pdf"}]},
+    ))
+
+    def handle_delete(route):
+        requested.append((route.request.method, urlsplit(route.request.url).path))
+        route.fulfill(status=202, json={"status": "deletion_accepted"})
+
+    page.route(f"**/api/v1/documents/{document_id}", handle_delete)
+    page.goto(site + "/index.html")
+    page.wait_for_function("Boolean(window.accountMenu)")
+    page.evaluate("""() => {
+        const host = document.createElement("div");
+        document.body.prepend(host);
+        accountMenu.userProfileProps.customPages.find(item => item.url === "draftwork-documents").mount(host);
+    }""")
+    remove = page.get_by_role("button", name=button)
+
+    def dismiss(dialog):
+        assert confirmation in dialog.message
+        dialog.dismiss()
+
+    page.once("dialog", dismiss)
+    remove.click()
+    assert requested == []
+    page.once("dialog", lambda dialog: dialog.accept())
+    remove.click()
+    expect(remove).to_have_count(0)
+    assert requested == [("DELETE", f"/api/v1/documents/{document_id}")]
+    page.close()
