@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from app import config
 from app import db
 from app.api.auth_routes import router as auth_router
+from app.api.clerk_webhooks import router as clerk_webhook_router
 from app.api.evaluation_routes import router as evaluation_router
 from app.api.job_routes import router as job_router
 from app.api.routes import router
@@ -69,6 +70,7 @@ if config.IS_PRODUCTION:
 app.include_router(router)
 app.include_router(job_router)
 app.include_router(auth_router)
+app.include_router(clerk_webhook_router)
 app.include_router(evaluation_router)
 
 # Serve the frontend (ES modules require http://, not file://).

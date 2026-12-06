@@ -13,7 +13,7 @@ from app import config, db
 from app.api import repositories
 from app.api.account_legal import AI_VERSION, account_status
 from app.api.request_context import reset_session_id, set_session_id
-from app.auth.clerk import authenticate, fetch_profile, is_dashboard_admin
+from app.auth.clerk import ClerkIdentityMissing, authenticate, fetch_profile, is_dashboard_admin
 from app.errors import ErrorCode, public_error_payload
 
 
@@ -60,6 +60,10 @@ class SessionMiddleware(BaseHTTPMiddleware):
             dashboard_api or upload or generation
             or path.startswith(("/api/v1/documents", "/api/v1/jobs/", "/api/v1/exams/", "/api/v1/me/exams"))
         )
+        account_erasure = path.rstrip("/") == "/api/v1/me" and request.method == "DELETE"
+        asset_erasure = request.method == "DELETE" and path.startswith(
+            ("/api/v1/documents/", "/api/v1/exams/")
+        )
         if not (_needs_session(path) or protected or dashboard_page):
             return await call_next(request)
 
@@ -103,7 +107,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
                         )
                     return _denied(403, "access_denied")
                 request.state.dashboard_authorized = True
-            if protected or dashboard_page:
+            if (protected or dashboard_page) and not asset_erasure:
                 legal = account_status(identity.clerk_user_id)
                 if not legal["legal_accepted"]:
                     if dashboard_page:
@@ -127,30 +131,30 @@ class SessionMiddleware(BaseHTTPMiddleware):
                 session, new_token = _create_session()
 
             current_owner = str(session["user_id"]) if session.get("user_id") else None
-            if identity is None and current_owner is not None:
+            user = repositories.get_user_by_clerk_id(identity.clerk_user_id)
+            if user is None:
+                try:
+                    profile = await fetch_profile(identity.clerk_user_id)
+                except ClerkIdentityMissing:
+                    return _denied(401, "account_deleted")
+                except Exception:
+                    return _denied(503, "authentication_unavailable")
+                user = repositories.upsert_user(identity.clerk_user_id, **profile)
+            user_id = str(user["id"])
+            if current_owner is not None and current_owner != user_id:
                 repositories.revoke_session(str(session["id"]))
                 session, new_token = _create_session()
-            elif identity is not None:
-                user = repositories.get_user_by_clerk_id(identity.clerk_user_id)
-                if user is None:
-                    try:
-                        profile = await fetch_profile(identity.clerk_user_id)
-                    except Exception:
-                        profile = {}
-                    user = repositories.upsert_user(identity.clerk_user_id, **profile)
-                user_id = str(user["id"])
-                if current_owner is not None and current_owner != user_id:
-                    repositories.revoke_session(str(session["id"]))
-                    session, new_token = _create_session()
-                try:
-                    session = repositories.claim_session(str(session["id"]), user_id)
-                except repositories.SessionOwnershipConflict:
-                    # A concurrent login claimed the anonymous cookie first.
-                    # Keep that claim intact and give this identity a new session.
-                    session, new_token = _create_session()
-                    session = repositories.claim_session(str(session["id"]), user_id)
-                request.state.user_id = user_id
-                request.state.clerk_user_id = identity.clerk_user_id
+            try:
+                session = repositories.claim_session(str(session["id"]), user_id)
+            except repositories.SessionOwnershipConflict:
+                # A concurrent login claimed the anonymous cookie first.
+                # Keep that claim intact and give this identity a new session.
+                session, new_token = _create_session()
+                session = repositories.claim_session(str(session["id"]), user_id)
+            request.state.user_id = user_id
+            request.state.clerk_user_id = identity.clerk_user_id
+        except repositories.AccountErased:
+            return _denied(401, "account_deleted")
         except db.DatabaseUnavailable:
             request_id = getattr(request.state, "request_id", "-")
             return JSONResponse(
@@ -180,7 +184,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
             except db.DatabaseUnavailable:
                 return JSONResponse(status_code=503, content={"detail": "Database unavailable"})
 
-        if new_token is not None:
+        if new_token is not None and not (account_erasure and response.status_code == 202):
             response.set_cookie(
                 key=cookie_name,
                 value=new_token,

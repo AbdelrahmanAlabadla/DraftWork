@@ -840,6 +840,9 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
 @celery_app.task(name="genexam.cleanup_cancelled_document", ignore_result=True)
 def cleanup_cancelled_document(document_id: str, session_id: str) -> dict[str, int]:
     """Remove regenerable artifacts left by a cancelled ingestion job."""
+    document = repositories.get_document(document_id)
+    if document is None or document.get("user_id") is not None:
+        return {"files": 0, "chunks": 0}
     deleted_chunks = ChunkStore().delete_document(document_id)
     deleted_files = get_file_storage().delete_tree(
         f"sessions/{session_id}/documents/{document_id}"
@@ -883,4 +886,15 @@ def dispatch_undispatched_jobs() -> dict[str, int]:
 
 @celery_app.task(name="genexam.cleanup_expired_data")
 def cleanup_expired_data() -> dict[str, Any]:
-    return run_cleanup()
+    from app.privacy_cleanup import expire_privacy_artifacts
+
+    return {**run_cleanup(), **expire_privacy_artifacts()}
+
+
+@celery_app.task(name="genexam.process_data_erasures")
+def process_data_erasures() -> int:
+    from app.api.data_lifecycle import process_clerk_erasure_intents
+    from app.privacy_cleanup import process_erasures
+
+    process_clerk_erasure_intents()
+    return process_erasures()

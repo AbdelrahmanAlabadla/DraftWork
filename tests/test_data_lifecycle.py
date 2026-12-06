@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import pytest
+from fastapi.testclient import TestClient
+from playwright.sync_api import expect
+
+from app import config, db, privacy_cleanup
+from app.api import repositories, session_middleware
+from app.api.data_lifecycle import ErasureConflict, request_erasure
+from app.api.main import application
+from app.auth.clerk import ClerkIdentity
+from app.llm.deepseek import DeepSeekClient
+from app.llm.openai_client import OpenAIClient
+from app.logging_conf import JsonFormatter
+from app.offline import processed_cache
+from tests.test_postgres_account_retention import account, mark_ready
+from tests.test_legal_browser import AccountAPI, browser, site
+
+
+isolated_postgres = pytest.mark.skipif(
+    os.getenv("RUN_POSTGRES_RETENTION_TESTS") != "1",
+    reason="requires an isolated migrated PostgreSQL database",
+)
+
+
+@pytest.fixture(autouse=True)
+def block_live_clerk_erasure(monkeypatch):
+    def blocked(_subject):
+        pytest.fail("Lifecycle tests must mock Clerk deletion")
+
+    monkeypatch.setattr(privacy_cleanup, "delete_identity", blocked)
+
+
+@isolated_postgres
+def test_cross_account_cache_ownership_and_last_reference_erasure(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "LOCAL_STORAGE_ROOT", str(tmp_path / "storage"))
+    monkeypatch.setattr(config, "PROCESSED_DOCUMENT_CACHE_DIR", str(tmp_path / "processed"))
+    monkeypatch.setattr(config, "ASSESSMENT_CATALOG_CACHE_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setattr(config, "STRUCTURES_DIR", str(tmp_path / "structures"))
+    monkeypatch.setattr(config, "PARSED_OUTPUT_DIR", str(tmp_path / "diagnostics"))
+    first, second = account(), account()
+    sha = uuid.uuid4().hex * 2
+
+    def upload(owner):
+        _, user, (session, *_) = owner
+        doc_id = str(uuid.uuid4())
+        source = f"sessions/{session}/documents/{doc_id}/source.pdf"
+        privacy_cleanup.get_file_storage().put_bytes(source, b"test PDF")
+        return repositories.create_document_with_job(
+            session_id=session, user_id=user, filename="isolated.pdf",
+            media_type="application/pdf", size_bytes=8, sha256=sha,
+            source_storage_key=source, document_id=doc_id,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        (doc1, job1), (doc2, job2) = list(pool.map(upload, (first, second)))
+    first_id, second_id = str(doc1["id"]), str(doc2["id"])
+    cache = processed_cache.save_processed_document(
+        sha, structure={"children": [], "parents": []}, metadata={},
+    )
+    catalog = Path(config.ASSESSMENT_CATALOG_CACHE_DIR) / "aa" / "test.json"
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text(json.dumps({"source_document_hash": sha}), encoding="utf-8")
+    for path in (cache, catalog):
+        os.utime(path, (1000000000, 1000000000))
+    assert privacy_cleanup.expire_privacy_artifacts()["unreferenced_caches"] == 0
+    with pytest.raises(ErasureConflict, match="deletion_wait_for_jobs"):
+        request_erasure(first[1], "document", first_id)
+    mark_ready(doc1, job1)
+    mark_ready(doc2, job2)
+
+    async def authenticate_first(_request, **_kwargs):
+        return ClerkIdentity(first[0])
+
+    monkeypatch.setattr(session_middleware, "authenticate", authenticate_first)
+    client = TestClient(application)
+    assert client.delete(f"/api/v1/documents/{second_id}").status_code == 404
+    assert client.delete(f"/api/v1/documents/{first_id}").status_code == 202
+    assert repositories.get_document(first_id) is None
+    assert privacy_cleanup.process_erasures() >= 1
+    assert cache.exists() and catalog.exists()
+    assert processed_cache.load_processed_document(sha) is not None
+    assert repositories.get_document(second_id) is not None
+
+    request_erasure(second[1], "document", second_id)
+    assert privacy_cleanup.process_erasures() >= 1
+    assert not cache.exists()
+    assert not catalog.exists()
+    for document in (doc1, doc2):
+        with pytest.raises(FileNotFoundError):
+            with privacy_cleanup.get_file_storage().materialize(document["source_storage_key"]):
+                pytest.fail("Deleted source was still available")
+
+
+@isolated_postgres
+def test_saved_exam_dependency_and_account_clerk_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "LOCAL_STORAGE_ROOT", str(tmp_path))
+    clerk_id, user, (session, *_) = account()
+    other_clerk, other_user, _ = account()
+    doc_id = str(uuid.uuid4())
+    document, ingestion = repositories.create_document_with_job(
+        session_id=session, user_id=user, filename="archive.pdf",
+        media_type="application/pdf", size_bytes=1, sha256=uuid.uuid4().hex * 2,
+        source_storage_key=f"sessions/{session}/documents/{doc_id}/source.pdf", document_id=doc_id,
+    )
+    mark_ready(document, ingestion)
+    job = repositories.create_generation_job(
+        session_id=session, user_id=user, document_id=doc_id, request_data={}, public=True,
+    )
+    exam_id = job["exam_id"]
+    with db.connection() as conn:
+        conn.execute("UPDATE jobs SET status='completed', finished_at=now() WHERE id=%s", (job["id"],))
+        conn.execute("UPDATE exams SET status='complete' WHERE id=%s", (exam_id,))
+    with pytest.raises(ErasureConflict, match="document_has_saved_exams"):
+        request_erasure(user, "document", doc_id)
+    with pytest.raises(repositories.ResourceNotFound):
+        request_erasure(other_user, "exam", exam_id)
+    request_erasure(user, "exam", exam_id)
+    with db.connection() as conn:
+        assert not conn.execute("SELECT 1 FROM exam_audit_events WHERE exam_id=%s", (exam_id,)).fetchone()
+    async def authenticate_owner(_request, **_kwargs):
+        return ClerkIdentity(clerk_id)
+
+    monkeypatch.setattr(session_middleware, "authenticate", authenticate_owner)
+    monkeypatch.setattr(config, "SESSION_COOKIE_NAME", "__Host-erasure_test")
+    monkeypatch.setattr(config, "SESSION_COOKIE_SECURE", True)
+    response = TestClient(application, base_url="https://testserver").delete("/api/v1/me")
+    assert response.status_code == 202
+    assert "Max-Age=0" in response.headers["Set-Cookie"]
+    assert "Secure" in response.headers["Set-Cookie"]
+    with pytest.raises(repositories.AccountErased):
+        repositories.upsert_user(clerk_id)
+    assert repositories.get_user_by_clerk_id(other_clerk)
+    calls = []
+
+    def retry_once(subject):
+        calls.append(subject)
+        if len(calls) == 1:
+            raise TimeoutError("simulated Clerk timeout")
+
+    monkeypatch.setattr(privacy_cleanup, "delete_identity", retry_once)
+    privacy_cleanup.process_erasures()
+    with db.connection() as conn:
+        assert conn.execute(
+            "SELECT completed_at FROM data_erasures WHERE clerk_user_id=%s", (clerk_id,)
+        ).fetchone() == (None,)
+        conn.execute("UPDATE data_erasures SET next_attempt_at=now() WHERE clerk_user_id=%s", (clerk_id,))
+    privacy_cleanup.process_erasures()
+    assert calls == [clerk_id, clerk_id]
+    assert repositories.get_user_by_clerk_id(clerk_id) is None
+    with db.connection() as conn:
+        assert conn.execute(
+            """SELECT clerk_user_id, artifacts, completed_at IS NOT NULL FROM data_erasures
+               WHERE account_digest=%s""",
+            (repositories.account_digest(clerk_id),),
+        ).fetchone() == (None, {}, True)

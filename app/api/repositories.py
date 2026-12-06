@@ -15,6 +15,10 @@ class ResourceNotFound(KeyError):
     pass
 
 
+class AccountErased(ResourceNotFound):
+    pass
+
+
 class InvalidState(RuntimeError):
     pass
 
@@ -145,6 +149,29 @@ def get_user_by_clerk_id(clerk_user_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+def _lock_clerk_subject(cursor, clerk_user_id: str) -> None:
+    lock_clerk_account_digest(cursor, account_digest(clerk_user_id))
+
+
+def account_digest(clerk_user_id: str) -> str:
+    return hashlib.sha256(clerk_user_id.encode("utf-8")).hexdigest()
+
+
+def lock_clerk_account_digest(cursor, digest: str) -> None:
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"account:{digest}",))
+
+
+def _reject_erased_account(cursor, clerk_user_id: str) -> None:
+    digest = account_digest(clerk_user_id)
+    cursor.execute(
+        """SELECT 1 FROM data_erasures WHERE account_digest = %s
+           UNION ALL SELECT 1 FROM clerk_erasure_intents WHERE account_digest = %s""",
+        (digest, digest),
+    )
+    if cursor.fetchone():
+        raise AccountErased("Account deleted")
+
+
 def upsert_user(
     clerk_user_id: str, *, primary_email: str | None = None,
     display_name: str | None = None, image_url: str | None = None,
@@ -152,6 +179,8 @@ def upsert_user(
     user_id = str(uuid.uuid4())
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
+            _lock_clerk_subject(cursor, clerk_user_id)
+            _reject_erased_account(cursor, clerk_user_id)
             cursor.execute(
                 """INSERT INTO users (
                        id, clerk_user_id, primary_email, display_name, image_url,
@@ -176,6 +205,7 @@ def claim_session(session_id: str, user_id: str) -> dict[str, Any]:
     """Attach one anonymous session and its exams, without moving stored data."""
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
+            _lock_account(cursor, user_id)
             cursor.execute("SELECT * FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
             session = cursor.fetchone()
             if session is None:
@@ -193,7 +223,7 @@ def claim_session(session_id: str, user_id: str) -> dict[str, Any]:
             claimed = cursor.fetchone()
             cursor.execute(
                 """UPDATE documents SET user_id = %s
-                   WHERE session_id = %s AND user_id IS NULL""",
+                   WHERE session_id = %s AND user_id IS NULL AND status <> 'deleted'""",
                 (user_id, session_id),
             )
             cursor.execute(
@@ -220,14 +250,23 @@ def get_user(user_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def _lock_account(cursor, user_id: str) -> str:
+def _lock_account(cursor, user_id: str, *, upstream_deleted: bool = False) -> str:
     cursor.execute("SELECT clerk_user_id FROM users WHERE id = %s", (user_id,))
     account = cursor.fetchone()
     if not account:
-        raise ResourceNotFound("Account not found")
+        raise AccountErased("Account not found")
     clerk_id = account["clerk_user_id"]
-    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"account:{clerk_id}",))
+    _lock_clerk_subject(cursor, clerk_id)
+    cursor.execute("SELECT 1 FROM users WHERE id = %s", (user_id,))
+    if not cursor.fetchone():
+        raise AccountErased("Account deleted")
+    if not upstream_deleted:
+        _reject_erased_account(cursor, clerk_id)
     return clerk_id
+
+
+def lock_document_hash(cursor, sha256: str) -> None:
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"document-content:{sha256}",))
 
 
 def _check_active_account_job(cursor, user_id: str, job_type: str, label: str) -> None:
@@ -279,6 +318,7 @@ def create_document_with_job(
         with conn.cursor(row_factory=dict_row) as cursor:
             if user_id is not None:
                 _lock_account(cursor, user_id)
+                lock_document_hash(cursor, sha256)
                 _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion")
             cursor.execute(
                 """INSERT INTO documents (
@@ -321,6 +361,7 @@ def create_document_with_job_idempotent(
         with conn.cursor(row_factory=dict_row) as cursor:
             if user_id is not None:
                 _lock_account(cursor, user_id)
+                lock_document_hash(cursor, sha256)
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"{session_id}:{endpoint}:{idempotency_key}",),
@@ -1460,14 +1501,17 @@ def cleanup_document_candidates(
                 """WITH candidates AS (
                        SELECT d.id FROM documents d
                        LEFT JOIN sessions s ON s.id = d.session_id
-                       WHERE d.status <> 'deleted'
+                       WHERE d.user_id IS NULL
+                         AND (d.status <> 'deleted' OR d.stats ? '_cleanup_pending')
                          AND NOT EXISTS (
                              SELECT 1 FROM jobs j WHERE j.document_id = d.id
-                             AND j.status IN ('queued', 'running', 'retrying')
+                             AND (j.status IN ('queued', 'running', 'retrying')
+                                  OR (j.status = 'cancelled' AND j.finished_at >
+                                      now() - (%s * interval '1 second')))
                          )
                          AND (
-                             (d.user_id IS NULL AND
-                              (s.id IS NULL OR s.expires_at <= CURRENT_TIMESTAMP))
+                             d.stats ? '_cleanup_pending'
+                             OR s.id IS NULL OR s.expires_at <= CURRENT_TIMESTAMP
                              OR (d.status IN ('uploading', 'queued', 'processing', 'failed', 'cancelled')
                                   AND d.updated_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 second'))
                          )
@@ -1475,10 +1519,11 @@ def cleanup_document_candidates(
                        FOR UPDATE OF d SKIP LOCKED
                        LIMIT %s
                    )
-                   UPDATE documents d SET status = 'deleted', updated_at = CURRENT_TIMESTAMP
+                   UPDATE documents d SET status = 'deleted', updated_at = CURRENT_TIMESTAMP,
+                      stats = d.stats || '{"_cleanup_pending": true}'::jsonb
                    FROM candidates c WHERE d.id = c.id
                    RETURNING d.id, d.session_id, d.source_storage_key""",
-                (abandoned_after_seconds, limit),
+                (config.JOB_STALE_AFTER_SECONDS, abandoned_after_seconds, limit),
             )
             rows = [dict(row) for row in cursor.fetchall()]
         conn.commit()
@@ -1490,8 +1535,8 @@ def mark_document_assets_deleted(document_id: str) -> None:
         with conn.cursor() as cursor:
             cursor.execute(
                 """UPDATE documents
-                   SET status = 'deleted', updated_at = CURRENT_TIMESTAMP
-                   WHERE id = %s""",
+                   SET stats = stats - '_cleanup_pending', updated_at = CURRENT_TIMESTAMP
+                   WHERE id = %s AND user_id IS NULL AND status = 'deleted'""",
                 (document_id,),
             )
         conn.commit()
@@ -1512,6 +1557,11 @@ def cleanup_database_records(*, terminal_job_days: int) -> dict[str, int]:
                      AND NOT EXISTS (
                          SELECT 1 FROM documents d WHERE d.active_index_job_id = j.id
                          AND d.status = 'ready'
+                     )
+                     AND NOT EXISTS (
+                         SELECT 1 FROM jobs replay
+                         WHERE replay.status IN ('queued', 'running', 'retrying')
+                           AND replay.request_data->>'replay_source_job_id' = j.id::text
                      )""",
                 (terminal_job_days,),
             )

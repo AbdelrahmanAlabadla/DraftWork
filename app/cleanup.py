@@ -59,6 +59,7 @@ def run_cleanup() -> dict[str, Any]:
             if len(parts) == 5 and parts[0] == "sessions" and parts[2:4] == ["documents", document_id]:
                 stats["storage_objects"] += storage.delete_tree("/".join(parts[:-1]))
             stats["storage_objects"] += _delete_pipeline_artifacts(document_id)
+            repositories.mark_document_assets_deleted(document_id)
             stats["documents"] += 1
 
         cutoff = datetime.now(timezone.utc) - timedelta(
@@ -87,7 +88,7 @@ def run_cleanup() -> dict[str, Any]:
         )
         return stats
     except Exception as exc:
-        repositories.finish_cleanup_run(cleanup_id, stats=stats, error=str(exc))
+        repositories.finish_cleanup_run(cleanup_id, stats=stats, error=type(exc).__name__)
         increment("genexam_cleanup_runs", status="failed")
         logger.exception(
             "Cleanup failed | cleanup_id=%s", cleanup_id,

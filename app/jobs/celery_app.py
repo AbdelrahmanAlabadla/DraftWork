@@ -53,6 +53,10 @@ celery_app.conf.update(
             "task": "genexam.cleanup_expired_data",
             "schedule": 3600.0,
         },
+        "process-data-erasures": {
+            "task": "genexam.process_data_erasures",
+            "schedule": 60.0,
+        },
     },
 )
 

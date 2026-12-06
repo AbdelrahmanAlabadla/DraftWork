@@ -27,6 +27,7 @@ def client(monkeypatch):
     ("GET", "/api/v1/me/confirmations"),
     ("POST", "/api/v1/auth/claim"),
     ("POST", "/api/v1/auth/logout"),
+    ("DELETE", "/api/v1/me"),
 ])
 def test_unauthenticated_request_leaves_work_session_intact(client, monkeypatch, method, path):
     async def anonymous(_request):

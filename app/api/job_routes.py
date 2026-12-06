@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 
 from app import config, db
 from app.api import repositories
+from app.api.data_lifecycle import ErasureConflict, request_erasure
 from app.api.routes import GenerateRequest
 from app.api.export_routes import (
     DocumentExportRequest,
@@ -479,6 +480,28 @@ def cancel_job(
         "status": job["status"],
         "stage": job["stage"],
     }
+
+
+@router.delete("/documents/{document_id}", status_code=202)
+def erase_document(document_id: uuid.UUID, user_id: str = Depends(require_user_id)) -> dict[str, str]:
+    try:
+        request_erasure(user_id, "document", str(document_id))
+    except ErasureConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except repositories.ResourceNotFound as exc:
+        raise _http_not_found(exc)
+    return {"status": "deletion_accepted"}
+
+
+@router.delete("/exams/{exam_id}", status_code=202)
+def erase_exam(exam_id: str, user_id: str = Depends(require_user_id)) -> dict[str, str]:
+    try:
+        request_erasure(user_id, "exam", exam_id)
+    except ErasureConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except repositories.ResourceNotFound as exc:
+        raise _http_not_found(exc)
+    return {"status": "deletion_accepted"}
 
 
 @router.get("/exams/{exam_id}")

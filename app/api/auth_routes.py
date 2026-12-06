@@ -6,6 +6,7 @@ from typing import Literal
 
 from app import config, db
 from app.api import repositories
+from app.api.data_lifecycle import ErasureConflict, request_erasure
 from app.api.account_legal import account_status, record_confirmation
 from app.api.session_middleware import require_session_id, require_user_id
 
@@ -109,6 +110,21 @@ def me(user_id: str = Depends(require_user_id)) -> dict:
         "created_at": user["created_at"],
         "last_login_at": user.get("last_login_at"),
     }
+
+
+@router.delete("/me", status_code=202)
+def erase_account(response: Response, user_id: str = Depends(require_user_id)) -> dict[str, str]:
+    try:
+        request_erasure(user_id, "account")
+    except ErasureConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except repositories.ResourceNotFound as exc:
+        raise HTTPException(404, detail="Account not found") from exc
+    response.delete_cookie(
+        config.SESSION_COOKIE_NAME, path="/", secure=config.SESSION_COOKIE_SECURE,
+        httponly=True, samesite=config.SESSION_COOKIE_SAMESITE,
+    )
+    return {"status": "deletion_accepted"}
 
 
 @router.get("/me/exams")
