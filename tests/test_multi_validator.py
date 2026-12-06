@@ -75,6 +75,17 @@ class PassingClient:
 _CALL_LOCK = threading.Lock()
 
 
+def test_third_duplicate_verdict_cannot_reinstate_discarded_question():
+    from app.online.multi_validator import _parse_rows
+
+    verdict = {"question_id": "q1", "status": "PASS", "issues": []}
+    valid, errors = _parse_rows("grounding", {
+        "validator": "grounding", "verdicts": [verdict, verdict, verdict],
+    }, {"q1"})
+    assert valid == {}
+    assert errors == {"q1": "duplicate question_id"}
+
+
 def test_batches_each_question_type_at_four_and_runs_all_roles():
     calls: list[dict] = []
     plans, sources = _contexts(5)

@@ -184,7 +184,12 @@ _DEPENDENT_STEPS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     ),
     "fill_in_the_blank": (),
 }
-_MATH_SIGNATURE_RE = re.compile(r"\d+(?:[.,]\d+)?|[=<>≤≥+\-*/^]")
+_MATH_SIGNATURE_RE = re.compile(
+    r"\d+(?:[.,]\d+)?|[=<>≤≥+\-*/^]|\\(?:leq?|geq?|neq?|lt|gt)\b"
+    r"|\b(?:at least|at most|no more than|no less than|integer|nonnegative)\b"
+    r"|(?:على الأقل|على الأكثر|لا يتجاوز|لا يقل|غير سالب|أعداد صحيحة)",
+    re.IGNORECASE,
+)
 
 
 def _stem_text(qtype: str, question: dict[str, Any]) -> str:
@@ -276,6 +281,19 @@ def _answer_text_matches(value: object, certificate: object) -> bool:
     return left in right or right in left
 
 
+def _same_solution_answer(answer: object, certificate: dict[str, Any]) -> bool:
+    def canonical(value: object) -> str:
+        text = " ".join(str(value or "").split())
+        for left, right in ((r"\(", r"\)"), (r"\[", r"\]"), ("$", "$")):
+            if text.startswith(left) and text.endswith(right):
+                text = text[len(left):-len(right)].strip()
+                break
+        return re.sub(r"\s*([=<>≤≥+*/^,{}])\s*", r"\1", text)
+
+    expected = canonical(answer)
+    return bool(expected) and expected == canonical(certificate.get("final_answer"))
+
+
 def _mcq_certificate_matches_option(
     correct: object, option_value: object, certificate: object,
 ) -> bool:
@@ -328,28 +346,50 @@ def _stale_dependent_error(
         final_changed = before.get("final_answer") != after.get("final_answer")
         steps_changed = before.get("solution_steps") != after.get("solution_steps")
         certificate = after.get("solution_certificate")
-        if (
-            before.get("solution_certificate") is not None
-            and (final_changed or steps_changed)
-            and certificate is not None
-            and not _answer_text_matches(after.get("final_answer"), certificate)
+        old_certificate = before.get("solution_certificate")
+        stem_changed = _material_stem_change(qtype, before, after)
+        obsolete_steps = set(before.get("solution_steps") or ()) - set(after.get("solution_steps") or ())
+        if (final_changed or steps_changed or stem_changed or certificate != old_certificate) and (
+            old_certificate is not None or certificate is not None
         ):
-            stale.append("solution_certificate")
+            if (
+                not isinstance(certificate, dict)
+                or not _same_solution_answer(after.get("final_answer"), certificate)
+                or (stem_changed and certificate == old_certificate)
+                or any(step in obsolete_steps for step in certificate.get("calculation_steps") or ())
+            ):
+                stale.append("solution_certificate")
     if qtype == "mcq":
-        options_changed = before.get("options") != after.get("options")
-        answer_changed = before.get("correct_answer") != after.get("correct_answer")
+        old_options = before.get("options") or {}
+        new_options = after.get("options") or {}
+        options_changed = old_options != new_options
+        previous_answer = before.get("correct_answer")
+        correct = after.get("correct_answer")
+        answer_changed = previous_answer != correct
         certificate = after.get("solution_certificate")
-        certificate_changed = (
-            before.get("solution_certificate") != after.get("solution_certificate")
-        )
-        if (
-            before.get("solution_certificate") is not None
-            and (options_changed or answer_changed or certificate_changed)
-            and certificate is not None
+        old_certificate = before.get("solution_certificate")
+        certificate_changed = old_certificate != certificate
+        option_value = new_options.get(correct)
+        keyed_math = _MATH_SIGNATURE_RE.findall(str(option_value or ""))
+        keyed_math_changed = _MATH_SIGNATURE_RE.findall(
+            str(old_options.get(previous_answer) or "")
+        ) != keyed_math
+        stem_changed = _material_stem_change(qtype, before, after)
+        if old_certificate is not None and (
+            options_changed or answer_changed or certificate_changed or stem_changed
         ):
-            correct = after.get("correct_answer")
-            option_value = (after.get("options") or {}).get(correct)
-            if not _mcq_certificate_matches_option(correct, option_value, certificate):
+            certificate_math = _MATH_SIGNATURE_RE.findall(
+                str(certificate.get("final_answer") or "")
+            ) if isinstance(certificate, dict) else []
+            stale_math = stem_changed or (keyed_math_changed and keyed_math != certificate_math)
+            if not _mcq_certificate_matches_option(correct, option_value, certificate) or (
+                stale_math and not certificate_changed
+            ):
+                stale.append("solution_certificate")
+    if qtype == "true_false" and before.get("solution_certificate") is not None:
+        if _material_stem_change(qtype, before, after) or before.get("answer") != after.get("answer"):
+            certificate = after.get("solution_certificate")
+            if not certificate or certificate == before["solution_certificate"]:
                 stale.append("solution_certificate")
     if qtype in {"definition", "why"}:
         certificate = after.get("solution_certificate")
@@ -431,7 +471,7 @@ AGENT_INSTRUCTIONS = {
     "answer": "Fix only keyed answers, reference answers, key points, or answer consistency. Do not rewrite the question, options, task, evidence assignment, variation, or difficulty.",
     "question": "Fix only the student-facing stem, statement, term, or non-mathematical equation wording authorized in editable_fields. Preserve the assigned task, givens, answer meaning, options, and difficulty. When the finding is copied_source_example and numeric variation is authorized, construct a materially different self-contained numerical instance instead of restating the source example. If the fix changes numbers or the mathematical claim, the Answer/Options/Solution steps that follow recompute dependent fields; never leave a stale derived value behind.",
     "options": "Fix only MCQ options or FITB distractors. Preserve valid choices, ensure exactly one MCQ answer is defensible, and never change the task or stem. Preserve the existing correct-answer label unless the Validator separately identified correct_answer as defective; full revalidation checks that the keyed label still maps to the unique correct option.",
-    "solution": "Fix only authorized calculations, equations, solution steps, final results, units, option mapping dependencies, and solution certificates. Independently recompute and keep all mathematical fields consistent. Never copy a previous answer or certificate after the question changed.",
+    "solution": "Fix only authorized calculations, equations, solution steps, final results, units, option mapping dependencies, and solution certificates. Independently recompute and keep all mathematical fields consistent. Never copy a previous answer or certificate after the question changed. For Equation and Word Problem, after checking the givens and calculations, use the same final_answer text in the question and its certificate.",
     "task_alignment": "Correct generated question content so it satisfies the immutable task contract, selected variation, givens, operation, and constraints. Edit only the student-facing question/statement/term/equation wording authorized in editable_fields; Answer and Solution own the Boolean answer, reference answer, key points, final answer, and solution_certificate. Catalog and source-example numbers are illustrative unless exact_source_instance is true or value_policy is immutable; never force the question to match example numbers merely because they differ, and never change invariant constraints. For an atomic True/False repair, edit only the statement and make its truth value independently certifiable by the Answer and Solution steps. Preserve all equations and givens the student needs, and never refer vaguely to inaccessible source context. Never change Planner identities, variation IDs, assigned chunk IDs, or requested difficulty. Never fabricate graph coordinates, table rows, or other exhibit data; if a required premise is a non-textual exhibit, do not invent it. For a copied_source_example finding, re-instantiate the source concept with new values instead of paraphrasing the example. If you change a numerical value, dependent answer/options/solution fields are recomputed by later steps.",
     "difficulty": "Adjust only authorized generated content to match the immutable requested difficulty and reasoning contract. Preserve task identity, variation, evidence, and factual correctness.",
     "duplicate": "Resolve the identified overlap by proposing materially different student work. Never invent task, variation, or evidence identities; Python owns assignment selection and regeneration.",
@@ -887,6 +927,14 @@ def build_repair_route(
             fields_by_agent[dependency].update(permitted)
             dependent_agents.add(dependency)
 
+    if qtype in {"equation", "word_problem"} and fields_by_agent.get("solution"):
+        fields_by_agent["solution"].add("solution_certificate")
+        if "answer" in by_agent:
+            fields_by_agent["solution"].update(fields_by_agent.pop("answer"))
+            for issue in by_agent.pop("answer"):
+                if issue not in by_agent["solution"]:
+                    by_agent["solution"].append(issue)
+
     # A dependency-only agent is redundant when every field it would edit is
     # already owned by another step.  The common case is an Equation whose
     # task-alignment repair schedules both Solution and Answer: Solution owns
@@ -1036,12 +1084,14 @@ def _execute_batch(requests: list[_BatchRequest]) -> None:
             output_fingerprint=hashlib.sha256(
                 json.dumps(parsed_by_id, sort_keys=True, default=str).encode()
             ).hexdigest(),
-            parsed_output=_bounded(parsed_by_id), schema_errors=deepcopy(errors),
+            parsed_output=_bounded(parsed_by_id), schema_error_count=len(errors),
         )
+        if config.SENSITIVE_DIAGNOSTICS:
+            trace["schema_errors"] = deepcopy(errors)
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}"
         errors = {request.qid: message for request in requests}
-        trace["error"] = message[:2000]
+        trace["error"] = message[:2000] if config.SENSITIVE_DIAGNOSTICS else type(exc).__name__
     trace["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
     usage = deepcopy(getattr(client, "last_usage", None) or {})
     if usage:

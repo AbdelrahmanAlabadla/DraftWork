@@ -289,7 +289,7 @@ def test_validation_regeneration_revalidation_commits_and_prompt_is_isolated(mon
     final_prompt = prompts_seen[-1]
     assert "reasoning_complexity_mismatch" in final_prompt
     assert "selected task requires two-step reasoning" in final_prompt
-    assert "selected_variation_id=two-step-force" in final_prompt
+    assert 'selected_variation_id="two-step-force"' in final_prompt
     assert "two-step reasoning" in final_prompt
     assert "القوة تساوي الكتلة × التسارع. F = ma." in final_prompt
     assert "UNASSIGNED_SECRET_EVIDENCE" not in final_prompt
@@ -459,8 +459,8 @@ def test_catalog_replacement_plan_uses_new_assignment_evidence_and_invalidates_c
     assert ok is True
     assert warnings == []
     prompt = prompts_seen[-1]
-    assert "task_id=replacement-task" in prompt
-    assert "source_chunk_id=replacement-child" in prompt
+    assert 'task_id="replacement-task"' in prompt
+    assert 'source_chunk_id="replacement-child"' in prompt
     assert "evidence_mismatch" in prompt
     assert "replacement-child" in prompt
     assert "assigned-1" not in prompt

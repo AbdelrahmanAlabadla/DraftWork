@@ -45,6 +45,56 @@ def normalize_math_delimiters(text: str) -> str:
     return text
 
 
+_TABLE_LINE_BREAK = re.compile(r"\r\n|[\r\n]|(?<!\\)\\n(?![A-Za-z])")
+_PIPE_ROW = re.compile(r"[ \t]*\|[^\r\n]*\|[ \t]*")
+_PIPE_SEPARATOR = re.compile(r"[ \t]*\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*")
+_PIPE_DELIMITER = re.compile(r"(?<!\\)\|")
+_CODE_SPAN = re.compile(r"(?P<fence>```+|~~~+).*?(?P=fence)|(?P<ticks>`+)[^\r\n]*?(?P=ticks)", re.DOTALL)
+
+
+def normalize_escaped_markdown_tables(text: str) -> str:
+    """Decode line breaks only around a complete Markdown pipe table."""
+    if "\\n" not in text or "|" not in text:
+        return text
+    code = [match.span() for match in _CODE_SPAN.finditer(text)]
+    breaks = [
+        match for match in _TABLE_LINE_BREAK.finditer(text)
+        if not any(left <= match.start() < right for left, right in code)
+    ]
+    starts = [0, *(boundary.end() for boundary in breaks)]
+    stops = [*(boundary.start() for boundary in breaks), len(text)]
+    segments = [text[start:stop] for start, stop in zip(starts, stops)]
+    replacements = []
+    for index in range(1, len(segments) - 1):
+        if not _PIPE_SEPARATOR.fullmatch(segments[index]):
+            continue
+        header = segments[index - 1]
+        if not _PIPE_ROW.fullmatch(header) or not _PIPE_ROW.fullmatch(segments[index + 1]):
+            continue
+        end = index + 1
+        while end < len(segments) and _PIPE_ROW.fullmatch(segments[end]):
+            end += 1
+        first = index - 1
+        while first and not segments[first - 1].strip():
+            first -= 1
+        last = end
+        while last < len(segments) and not segments[last].strip():
+            last += 1
+        escaped = [
+            boundary.start() for boundary in breaks[max(0, first - 1):last]
+            if boundary.group() == r"\n"
+        ]
+        if not escaped:
+            continue
+        width = segments[index].count("|")
+        if any(len(_PIPE_DELIMITER.findall(row)) != width for row in segments[index - 1:end]):
+            raise MalformedMathStringError("escaped Markdown table has inconsistent columns")
+        replacements.extend(escaped)
+    for position in sorted(set(replacements), reverse=True):
+        text = text[:position] + "\n" + text[position + 2:]
+    return text
+
+
 def sanitize_math_string(value: str) -> str:
     """Recover unmistakable parsed escape damage; reject other C0 controls."""
     text = str(value)
@@ -57,7 +107,7 @@ def sanitize_math_string(value: str) -> str:
     if unsafe:
         points = ", ".join(f"U+{ord(c):04X}" for c in sorted(set(unsafe)))
         raise MalformedMathStringError(f"unsafe control character(s): {points}")
-    return normalize_math_delimiters(text)
+    return normalize_escaped_markdown_tables(normalize_math_delimiters(text))
 
 
 def sanitize_math_strings(value: Any) -> Any:

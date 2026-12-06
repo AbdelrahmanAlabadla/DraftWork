@@ -688,6 +688,12 @@ ROLE_INSTRUCTIONS = {
     "quantitative": "Independently verify calculations, algebra, equations, derivations, solution steps, units, rounding, significant figures, givens, constraints, solvability, and MCQ numeric answer mapping. First determine solvability using only student-visible content: question and options for MCQ; question and displayed Word Bank for Fill in the Blank; statement for True/False; equation for Equation; term for Definition; or question for Why/Essay/Word Problem. Keyed answers, solution steps, reference answers, and solution_certificate may diagnose inconsistencies but never count as student-available givens. MCQ options count as candidate values only when selecting among them is the assigned work. If an essential numerical value, constraint, supplied formula, definition, context, or variable definition is absent, distinguish it from an incorrect calculation and report missing_required_given with category, every exact omission in missing_information, the student-facing field in fields_to_fix, a precise reason, and an actionable expected_fix. Do not require a formula the selected task expects the student to know, select, formulate, or derive. Accept consistent variable renaming and mathematically equivalent formulas or inequalities. Do not report unsupported_given or missing_required_given merely because the generated numbers differ from an illustrative Catalog or source example; verify the instance against the stated relationship and constraints instead. Apply unit_contract: a dimensionally valid unit change is not unit_inconsistency when unit_policy is flexible; for constrained or essential policy the conversion must be derivable from stated givens or the source, otherwise report unit_inconsistency or unsupported_given. A source_unit_conflict is an evidence defect, not a student error. Include concise calculation_evidence. Do not judge prose style, grounding, task identity, or difficulty.",
 }
 
+ROLE_INSTRUCTIONS["quantitative"] += (
+    " For a supplied solution_certificate, compare its givens, calculation steps, "
+    "and final answer with the current item and your independent calculation. "
+    "Report any stale or inconsistent field, even if the displayed answer is correct."
+)
+
 ROLE_INSTRUCTIONS["answer_correctness"] = (
     "For Fill in the Blank, substitute every Word Bank term into every blank. "
     "The keyed answer must fit grammatically, including number, gender, definiteness, "
