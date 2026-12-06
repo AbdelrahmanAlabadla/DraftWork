@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any, Awaitable, TypeVar
 
 from openai import (
@@ -34,6 +35,7 @@ from app.config import (
     DEEPSEEK_OUTPUT_COST_PER_MTOK,
     DEEPSEEK_RETRY_BASE_SECONDS,
 )
+from app.deadlines import DeadlineExceeded, check_deadline, clamp_timeout
 from app.llm.prompt_data import prompt_json, secured_instructions
 from app.llm.schemas import strict_json_schema
 from app.logging_conf import current_job_id, get_logger
@@ -100,7 +102,7 @@ def _run_sync(awaitable: Awaitable[T]) -> T:
     except RuntimeError:
         return asyncio.run(awaitable)
     with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(asyncio.run, awaitable).result()
+        return executor.submit(copy_context().run, asyncio.run, awaitable).result()
 
 
 class DeepSeekClient:
@@ -122,9 +124,6 @@ class DeepSeekClient:
     validation_error_type = DeepSeekValidationError
     incomplete_error_type = DeepSeekIncompleteError
     _concurrency = threading.BoundedSemaphore(DEEPSEEK_CONCURRENCY_LIMIT)
-    _catalog_concurrency = threading.BoundedSemaphore(
-        config.MAX_PARALLEL_CATALOG_CALLS
-    )
     _quota_lock = threading.Lock()
     _quota_blocked_accounts: set[str] = set()
 
@@ -144,6 +143,12 @@ class DeepSeekClient:
     def _account_scope(self) -> str:
         digest = hashlib.sha256(self.api_key.encode("utf-8")).hexdigest()[:16]
         return f"{self.provider_name}:{digest}"
+
+    @staticmethod
+    def _resolve_timeout(timeout: float | None) -> float:
+        """Apply the configured default and clamp to the remaining task deadline."""
+        maximum = config.LLM_REQUEST_TIMEOUT_SECONDS
+        return clamp_timeout(maximum if timeout is None else min(timeout, maximum))
 
     def _record_request_event(self, **values: Any) -> None:
         try:
@@ -207,26 +212,29 @@ class DeepSeekClient:
         error.status_code = details.get("status_code")  # type: ignore[attr-defined]
         return error
 
-    async def _sdk_request(self, *, timeout: int, agent: str = "", **kwargs):
-        concurrency = (
-            self._catalog_concurrency
-            if agent == "assessment_compiler"
-            else self._concurrency
-        )
-        await asyncio.to_thread(concurrency.acquire)
+    async def _sdk_request(self, *, timeout: float, agent: str = "", **kwargs):
+        concurrency = self._concurrency
+        # No blocking thread can acquire a slot after this coroutine is cancelled.
+        while not concurrency.acquire(blocking=False):
+            await asyncio.sleep(clamp_timeout(0.025))
         try:
-            async with AsyncOpenAI(
-                api_key=self.api_key,
-                base_url=self.url,
-                timeout=timeout,
-                max_retries=0,
-            ) as client:
-                return await client.responses.create(**kwargs)
+            timeout = self._resolve_timeout(timeout)
+
+            async def send():
+                async with AsyncOpenAI(
+                    api_key=self.api_key,
+                    base_url=self.url,
+                    timeout=timeout,
+                    max_retries=0,
+                ) as client:
+                    return await client.responses.create(**kwargs)
+
+            return await asyncio.wait_for(send(), timeout)
         finally:
             concurrency.release()
 
     async def _request_with_backoff(
-        self, *, timeout: int, agent: str = "", request_budget=None,
+        self, *, timeout: float, agent: str = "", request_budget=None,
         budget_ids: list[str] | None = None, **kwargs
     ):
         self.last_transient_retries = 0
@@ -240,13 +248,14 @@ class DeepSeekClient:
                 ), {}, "INSUFFICIENT_QUOTA",
             )
         for transient_attempt in range(DEEPSEEK_MAX_TRANSIENT_RETRIES + 1):
+            attempt_timeout = self._resolve_timeout(timeout)
             if request_budget is not None:
                 request_budget.consume(budget_ids)
             request_event_id = str(uuid.uuid4())
             request_started = time.perf_counter()
             try:
                 return await self._sdk_request(
-                    timeout=timeout, agent=agent, **kwargs
+                    timeout=attempt_timeout, agent=agent, **kwargs
                 )
             except AuthenticationError as exc:
                 raise self.authentication_error_type(
@@ -288,7 +297,10 @@ class DeepSeekClient:
                     )
                 except (TypeError, ValueError):
                     pass
-            except APITimeoutError as exc:
+            except DeadlineExceeded:
+                raise
+            except (APITimeoutError, asyncio.TimeoutError, TimeoutError) as exc:
+                check_deadline()
                 cause = exc
                 mapped = self._attach_error_details(
                     self.timeout_error_type(f"{self.provider_label} request timed out"),
@@ -355,6 +367,8 @@ class DeepSeekClient:
                 DEEPSEEK_MAX_TRANSIENT_RETRIES,
                 delay,
             )
+            if clamp_timeout(delay) < delay:
+                raise DeadlineExceeded("Insufficient time left for provider retry") from mapped
             await asyncio.sleep(delay)
 
     @staticmethod
@@ -624,9 +638,10 @@ class DeepSeekClient:
         system_prompt: str | None = None,
         temperature: float = 0.1,
         max_tokens: int | None = None,
-        timeout: int = 600,
+        timeout: float | None = None,
         request_budget=None,
     ) -> object:
+        timeout = self._resolve_timeout(timeout)
         try:
             schema = strict_json_schema(response_model)
         except ValueError as exc:
@@ -867,7 +882,7 @@ class DeepSeekClient:
         system_prompt: str | None = None,
         temperature: float = 0.1,
         max_tokens: int | None = None,
-        timeout: int = 600,
+        timeout: float | None = None,
         request_budget=None,
     ) -> object:
         return _run_sync(
@@ -895,8 +910,9 @@ class DeepSeekClient:
         system_prompt: str | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
-        timeout: int = 600,
+        timeout: float | None = None,
     ) -> str:
+        timeout = self._resolve_timeout(timeout)
         request_started = time.perf_counter()
         response = await self._request_with_backoff(
             timeout=timeout,
@@ -931,7 +947,7 @@ class DeepSeekClient:
         system_prompt: str | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
-        timeout: int = 600,
+        timeout: float | None = None,
     ) -> str:
         return _run_sync(
             self.achat(

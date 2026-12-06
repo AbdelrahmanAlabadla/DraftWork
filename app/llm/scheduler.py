@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator
 
 from app import config
+from app.deadlines import acquire_before_deadline, sleep_with_deadline
 from app.logging_conf import current_job_id, get_logger
 
 logger = get_logger("LLM_SCHEDULER")
@@ -42,13 +43,10 @@ def _job_key() -> str:
 
 
 def _gate(key: str, *, agent: str = "") -> _JobGate:
-    scope = "assessment_catalog" if agent == "assessment_compiler" else "default"
-    gate_key = (key, scope)
-    limit = (
-        config.MAX_PARALLEL_CATALOG_CALLS
-        if scope == "assessment_catalog"
-        else config.LLM_JOB_CONCURRENCY_LIMIT
-    )
+    # One shared ceiling per job. Stage-specific gates would let the catalog
+    # compiler run in parallel with generation and exceed the overall limit.
+    gate_key = (key, "default")
+    limit = config.LLM_JOB_CONCURRENCY_LIMIT
     with _gates_lock:
         gate = _gates.get(gate_key)
         if gate is None:
@@ -79,11 +77,7 @@ def llm_request_slot(
     """Enforce one shared LLM request ceiling for the current exam job."""
     key = _job_key()
     gate = _gate(key, agent=agent)
-    limit = (
-        config.MAX_PARALLEL_CATALOG_CALLS
-        if agent == "assessment_compiler"
-        else config.LLM_JOB_CONCURRENCY_LIMIT
-    )
+    limit = config.LLM_JOB_CONCURRENCY_LIMIT
     queued_at = time.perf_counter()
     provider_key = str(provider).lower()
     if provider_key:
@@ -91,14 +85,17 @@ def llm_request_slot(
             cooldown_until = _provider_cooldowns.get(provider_key, 0.0)
         remaining = cooldown_until - time.monotonic()
         if remaining > 0:
-            time.sleep(min(60.0, remaining))
+            sleep_with_deadline(min(60.0, remaining))
     with gate.lock:
         gate.waiting += 1
-    gate.semaphore.acquire()
+    try:
+        acquire_before_deadline(gate.semaphore)
+    finally:
+        with gate.lock:
+            gate.waiting -= 1
     started_at = time.perf_counter()
     queue_ms = (started_at - queued_at) * 1000
     with gate.lock:
-        gate.waiting -= 1
         gate.active += 1
         gate.peak = max(gate.peak, gate.active)
         active = gate.active
@@ -148,11 +145,7 @@ def scheduler_snapshot(
 ) -> dict[str, int | float]:
     key = job_id or _job_key()
     gate = _gate(key, agent=agent)
-    limit = (
-        config.MAX_PARALLEL_CATALOG_CALLS
-        if agent == "assessment_compiler"
-        else config.LLM_JOB_CONCURRENCY_LIMIT
-    )
+    limit = config.LLM_JOB_CONCURRENCY_LIMIT
     with gate.lock:
         return {
             "active": gate.active,

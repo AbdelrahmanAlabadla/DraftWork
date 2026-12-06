@@ -30,6 +30,7 @@ APP_ENV: str = (_env("APP_ENV", "local") or "local").lower()
 if APP_ENV not in {"local", "test", "production"}:
     raise ValueError("APP_ENV must be local, test, or production")
 IS_PRODUCTION: bool = APP_ENV == "production"
+SENSITIVE_DIAGNOSTICS: bool = _env_bool("SENSITIVE_DIAGNOSTICS", not IS_PRODUCTION)
 
 HSTS_MAX_AGE: int = int(_env("HSTS_MAX_AGE", "31536000") or "31536000")
 if HSTS_MAX_AGE < 0:
@@ -40,7 +41,16 @@ PDF_EXPORT_CONCURRENCY: int = max(
     1, min(4, int(_env("PDF_EXPORT_CONCURRENCY", "2") or "2"))
 )
 PDF_EXPORT_TIMEOUT_SECONDS: int = max(
-    10, min(300, int(_env("PDF_EXPORT_TIMEOUT_SECONDS", "90") or "90"))
+    10, min(300, int(_env("PDF_EXPORT_TIMEOUT_SECONDS", "60") or "60"))
+)
+PDF_EXPORT_TOTAL_TIMEOUT_SECONDS: int = max(
+    10, min(600, int(_env("PDF_EXPORT_TOTAL_TIMEOUT_SECONDS", "120") or "120"))
+)
+DOCX_EXPORT_TOTAL_TIMEOUT_SECONDS: int = max(
+    10, min(600, int(_env("DOCX_EXPORT_TOTAL_TIMEOUT_SECONDS", "60") or "60"))
+)
+DOCX_EXPORT_CONCURRENCY: int = max(
+    1, min(4, int(_env("DOCX_EXPORT_CONCURRENCY", "2") or "2"))
 )
 PDF_CHROMIUM_EXECUTABLE: str | None = _env("PDF_CHROMIUM_EXECUTABLE") or None
 
@@ -111,10 +121,10 @@ MAX_PARALLEL_GENERATION_CALLS: int = max(
     1, min(50, int(_env("MAX_PARALLEL_GENERATION_CALLS", "50") or "50"))
 )
 MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS: int = max(
-    1, min(10, int(_env("MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS", "10") or "10"))
+    1, min(50, int(_env("MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS", "50") or "50"))
 )
 MAX_PARALLEL_VALIDATOR_CALLS: int = max(
-    1, min(50, int(_env("MAX_PARALLEL_VALIDATOR_CALLS", "30") or "30"))
+    1, min(50, int(_env("MAX_PARALLEL_VALIDATOR_CALLS", "50") or "50"))
 )
 # Recovery V3 uses the existing Task Alignment reviewer for one semantic
 # strategy decision per initially failed question.  Its independent gate is
@@ -144,7 +154,7 @@ REPAIR_PROVIDER_TPM: int = max(
     0, int(_env("REPAIR_PROVIDER_TPM", "0") or "0")
 )
 REPAIR_REQUEST_TIMEOUT_SECONDS: int = max(
-    1, int(_env("REPAIR_REQUEST_TIMEOUT_SECONDS", "600") or "600")
+    1, int(_env("REPAIR_REQUEST_TIMEOUT_SECONDS", "350") or "350")
 )
 REPAIR_TRACE_MAX_ATTEMPTS: int = max(
     10, int(_env("REPAIR_TRACE_MAX_ATTEMPTS", "500") or "500")
@@ -163,7 +173,7 @@ VALIDATOR_PROVIDER_TPM: int = max(
     0, int(_env("VALIDATOR_PROVIDER_TPM", "0") or "0")
 )
 VALIDATOR_REQUEST_TIMEOUT_SECONDS: int = max(
-    1, int(_env("VALIDATOR_REQUEST_TIMEOUT_SECONDS", "600") or "600")
+    1, int(_env("VALIDATOR_REQUEST_TIMEOUT_SECONDS", "350") or "350")
 )
 VALIDATOR_INPUT_MAX_CHARS: int = max(
     10_000, int(_env("VALIDATOR_INPUT_MAX_CHARS", "120000") or "120000")
@@ -202,7 +212,7 @@ DUPLICATE_VALIDATOR_BATCH_SIZE: int = max(
     1, min(4, int(_env("DUPLICATE_VALIDATOR_BATCH_SIZE", "4") or "4"))
 )
 LLM_JOB_CONCURRENCY_LIMIT: int = max(
-    1, min(64, int(_env("LLM_JOB_CONCURRENCY_LIMIT", "50") or "50"))
+    1, min(50, int(_env("LLM_JOB_CONCURRENCY_LIMIT", "50") or "50"))
 )
 EMBEDDING_MODEL: str = _env("EMBEDDING_MODEL", "BAAI/bge-m3") or "BAAI/bge-m3"
 EMBEDDING_DIM: int = int(_env("EMBEDDING_DIM", "1024") or "1024")
@@ -244,7 +254,7 @@ ASSESSMENT_CATALOG_CACHE_DIR: str = (
     _env("ASSESSMENT_CATALOG_CACHE_DIR", "data/assessment_catalogs")
     or "data/assessment_catalogs"
 )
-CATALOG_MAX_TASKS: int = max(16, int(_env("CATALOG_MAX_TASKS", "48") or "48"))
+# CATALOG_MAX_TASKS was removed: it was never read by the application.
 MAX_DUPLICATE_REPAIR_ROUNDS: int = max(
     1, min(3, int(_env("MAX_DUPLICATE_REPAIR_ROUNDS", "3") or "3"))
 )
@@ -563,8 +573,7 @@ GENERATION_CONTEXT_TOKENS: int = int(
 # --- Semantic structure generation (offline) ------------------------------
 STRUCTURES_DIR: str = _env("STRUCTURES_DIR", "data/structures") or "data/structures"
 
-# Exact dumps of the offline pipeline for inspection: the RAW LlamaParse output
-# and the chunking report are copied here for every uploaded document.
+# Optional exact parser outputs and chunk reports for local inspection.
 PARSED_OUTPUT_DIR: str = _env("PARSED_OUTPUT_DIR", "data/parsed output") or "data/parsed output"
 
 # Dense cosine-similarity thresholds used by the chunking pipeline.
@@ -704,3 +713,59 @@ UNREFERENCED_CACHE_RETENTION_DAYS: int = max(1, int(_env("UNREFERENCED_CACHE_RET
 ERASURE_RECEIPT_RETENTION_DAYS: int = max(1, int(_env("ERASURE_RECEIPT_RETENTION_DAYS", "90")))
 
 SENSITIVE_DIAGNOSTICS: bool = _env_bool("SENSITIVE_DIAGNOSTICS", not IS_PRODUCTION)
+
+# Whole-task ceiling for document ingestion (parse + chunk + embeddings + titles).
+# Kept below the Celery broker visibility timeout so a message is never
+# redelivered while the task is still legitimately running.
+INGESTION_TIMEOUT_SECONDS: int = max(
+    1, int(_env("INGESTION_TIMEOUT_SECONDS", "600") or "600")
+)
+# Default per-request ceiling for LLM stages that do not set their own timeout
+# (planner, generators, catalog compiler, duplicate judge, difficulty).
+LLM_REQUEST_TIMEOUT_SECONDS: int = max(
+    1, int(_env("LLM_REQUEST_TIMEOUT_SECONDS", "350") or "350")
+)
+EMBEDDING_REQUEST_TIMEOUT_SECONDS: int = max(
+    1, int(_env("EMBEDDING_REQUEST_TIMEOUT_SECONDS", "60") or "60")
+)
+EMBEDDING_CONNECT_TIMEOUT_SECONDS: int = max(
+    1, int(_env("EMBEDDING_CONNECT_TIMEOUT_SECONDS", "5") or "5")
+)
+CELERY_VISIBILITY_TIMEOUT_SECONDS: int = max(
+    60, int(_env("CELERY_VISIBILITY_TIMEOUT_SECONDS", "3600") or "3600")
+)
+REDIS_TIMEOUT_SECONDS: int = max(
+    1, int(_env("REDIS_TIMEOUT_SECONDS", "5") or "5")
+)
+
+
+POSTGRES_CONNECT_TIMEOUT_SECONDS: int = max(
+    1, int(_env("POSTGRES_CONNECT_TIMEOUT_SECONDS", "3") or "3")
+)
+POSTGRES_POOL_TIMEOUT_SECONDS: int = max(
+    1, int(_env("POSTGRES_POOL_TIMEOUT_SECONDS", "3") or "3")
+)
+POSTGRES_POOL_MAX_SIZE: int = max(
+    1, min(50, int(_env("POSTGRES_POOL_MAX_SIZE", "5") or "5"))
+)
+POSTGRES_STATEMENT_TIMEOUT_SECONDS: int = max(
+    0, int(_env("POSTGRES_STATEMENT_TIMEOUT_SECONDS", "30") or "30")
+)
+MAX_CONTENT_REPAIR_CALLS_PER_SLOT: int = max(
+    1, int(_env("MAX_CONTENT_REPAIR_CALLS_PER_SLOT", "8") or "8")
+)
+MAX_FAILED_REPAIR_ATTEMPTS_PER_SLOT: int = max(
+    1, int(_env("MAX_FAILED_REPAIR_ATTEMPTS_PER_SLOT", "3") or "3")
+)
+
+INGESTION_MAX_RETRIES: int = max(
+    0, min(5, int(_env("INGESTION_MAX_RETRIES", "2") or "2"))
+)
+
+GENERATION_MAX_RETRIES: int = max(
+    0, min(5, int(_env("GENERATION_MAX_RETRIES", "1") or "1"))
+)
+
+TASK_RETRY_DELAY_SECONDS: int = max(
+    1, int(_env("TASK_RETRY_DELAY_SECONDS", "15") or "15")
+)

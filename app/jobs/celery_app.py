@@ -49,7 +49,14 @@ celery_app.conf.update(
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
-    result_expires=3600,
+    # Keep broker sockets bounded and stop Redis from redelivering a message
+    # while a legitimate ingestion/generation task is still running.
+    broker_connection_timeout=config.REDIS_TIMEOUT_SECONDS,
+    broker_transport_options={
+        "visibility_timeout": config.CELERY_VISIBILITY_TIMEOUT_SECONDS,
+        "socket_timeout": config.REDIS_TIMEOUT_SECONDS,
+        "socket_connect_timeout": config.REDIS_TIMEOUT_SECONDS,
+    },
     beat_schedule={
         "recover-stale-jobs": {
             "task": "genexam.recover_stale_jobs",

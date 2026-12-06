@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterable
 from pydantic import ValidationError
 
 from app import config
+from app.deadlines import deadline_slot, sleep_with_deadline
 from app.llm.client import request_structured
 from app.llm.prompt_data import prompt_json
 from app.llm.schemas import (
@@ -104,7 +105,7 @@ class _ProviderRateLimiter:
                     requests.append(now)
                     tokens.append((now, estimated_tokens))
                     return
-            time.sleep(min(wait, 1.0))
+            sleep_with_deadline(min(wait, 1.0))
 
 
 _RATE_LIMITER = _ProviderRateLimiter()
@@ -1221,7 +1222,7 @@ def _call_once(
         "user_prompt": _bounded(prompt), "input_payload": _bounded(payloads),
     }
     try:
-        with _VALIDATION_CALL_GATE:
+        with deadline_slot(_VALIDATION_CALL_GATE):
             raw = request_structured(
                 client, prompt, response_model=SpecializedValidatorResponse,
                 schema_name=f"{role}_validator_response", agent=f"{role}_validator",
@@ -1247,16 +1248,25 @@ def _call_once(
             if coverage_error:
                 valid.pop(qid, None)
                 errors[qid] = coverage_error
-        trace.update(raw_provider_output=_bounded(raw), parsed_verdicts=_bounded(valid), schema_errors=errors)
+        trace.update(raw_provider_output=_bounded(raw), parsed_verdicts=_bounded(valid))
+        trace["schema_error_count"] = len(errors)
+        if config.SENSITIVE_DIAGNOSTICS:
+            trace["schema_errors"] = errors
     except Exception as exc:  # provider/transport/schema-envelope failure is operational
         valid = {}
         errors = {item.question_id: f"{type(exc).__name__}: {exc}" for item in items}
-        trace.update(provider_exception={"type": type(exc).__name__, "message": str(exc)[:2000]})
+        trace["provider_exception"] = {"type": type(exc).__name__}
+        if config.SENSITIVE_DIAGNOSTICS:
+            trace["provider_exception"]["message"] = str(exc)[:2000]
     trace["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
     usage = deepcopy(getattr(client, "last_usage", None) or {})
     if usage:
         trace["usage"] = usage
-    logger.info("validator_attempt %s", json.dumps(_bounded(trace, content=False), ensure_ascii=False, default=str))
+    logger.info(
+        "validator_attempt %s", json.dumps(_bounded(trace, content=False), ensure_ascii=False, default=str),
+        extra={"event": "validator_attempt", "agent_role": role, "provider": provider,
+               "model": model, "duration_ms": trace["duration_ms"]},
+    )
     return valid, errors, trace
 
 
@@ -1271,20 +1281,20 @@ def _run_role_batch(
     resolved.update(valid); traces.append(trace)
     missing = [item for item in items if item.question_id not in resolved]
     if missing:
-        time.sleep(0.25)
+        sleep_with_deadline(0.25)
         detail = "; ".join(f"{item.question_id}: {errors.get(item.question_id, 'invalid')}" for item in missing)
         corrective_size = max(1, (len(missing) + 1) // 2)
         for start in range(0, len(missing), corrective_size):
             corrective_items = missing[start:start + corrective_size]
             valid, errors, trace = _call_once(
                 role, corrective_items, client_factory, attempt=2, phase="corrective_smaller_batch",
-                corrective=f"The prior response was invalid for these IDs: {detail}. Return corrected verdicts only for them.",
+                corrective=f"The prior response was invalid for these IDs: {prompt_json(detail)}. Return corrected verdicts only for them.",
             )
             resolved.update(valid); traces.append(trace)
     for item in items:
         if item.question_id in resolved:
             continue
-        time.sleep(0.25)
+        sleep_with_deadline(0.25)
         valid, errors, trace = _call_once(
             role, [item], client_factory, attempt=3, phase="single_question_fallback",
             corrective="Return one complete schema-valid verdict for this question.",

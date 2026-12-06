@@ -1020,8 +1020,10 @@ def mark_job_dispatched(job_id: str) -> None:
     with db.connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(
-                """UPDATE jobs SET stage = 'dispatched', updated_at = CURRENT_TIMESTAMP
-                   WHERE id = %s AND status = 'queued' AND stage = 'queued'""",
+                """UPDATE jobs
+                   SET stage = CASE WHEN status = 'queued' THEN 'dispatched' ELSE stage END,
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE id = %s AND status IN ('queued', 'retrying')""",
                 (job_id,),
             )
         conn.commit()
@@ -1032,10 +1034,13 @@ def undispatched_jobs() -> list[dict[str, Any]]:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 """SELECT id, type FROM jobs
-                   WHERE status = 'queued' AND stage = 'queued'
-                     AND created_at < CURRENT_TIMESTAMP - INTERVAL '15 seconds'
+                   WHERE (status = 'queued' AND stage = 'queued'
+                          AND created_at < CURRENT_TIMESTAMP - INTERVAL '15 seconds')
+                      OR (status IN ('queued', 'retrying')
+                          AND updated_at < CURRENT_TIMESTAMP - (%s * INTERVAL '1 second'))
                    ORDER BY created_at
-                   LIMIT 100"""
+                   LIMIT 100""",
+                (config.CELERY_VISIBILITY_TIMEOUT_SECONDS,),
             )
             return [dict(row) for row in cursor.fetchall()]
 

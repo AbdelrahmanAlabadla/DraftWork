@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 from billiard.exceptions import SoftTimeLimitExceeded
@@ -384,8 +385,10 @@ def _optional_checkpoint_append(
     bind=True,
     base=TrackedJobTask,
     name="genexam.ingest_document",
-    max_retries=2,
-    default_retry_delay=15,
+    max_retries=config.INGESTION_MAX_RETRIES,
+    default_retry_delay=config.TASK_RETRY_DELAY_SECONDS,
+    soft_time_limit=max(1, config.INGESTION_TIMEOUT_SECONDS - 10),
+    time_limit=config.INGESTION_TIMEOUT_SECONDS,
 )
 def ingest_document(self: Task, job_id: str) -> dict[str, Any]:
     started = time.perf_counter()
@@ -500,8 +503,8 @@ def ingest_document(self: Task, job_id: str) -> dict[str, Any]:
     bind=True,
     base=TrackedJobTask,
     name="genexam.generate_exam",
-    max_retries=1,
-    default_retry_delay=15,
+    max_retries=config.GENERATION_MAX_RETRIES,
+    default_retry_delay=config.TASK_RETRY_DELAY_SECONDS,
     soft_time_limit=max(1, config.GENERATION_TIMEOUT_SECONDS - 10),
     time_limit=config.GENERATION_TIMEOUT_SECONDS,
 )
@@ -537,6 +540,9 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
         )
         return {"job_id": job_id, "status": "failed"}
     set_job_context(job_id, str(document["id"]), exam_id=exam_id)
+    first_started = job.get("started_at")
+    elapsed = max(0.0, (datetime.now(timezone.utc) - first_started).total_seconds()) if first_started else 0.0
+    expires_at = time.monotonic() + config.GENERATION_TIMEOUT_SECONDS - elapsed
 
     try:
         repositories.update_job_progress(job_id, "analyzing_request", 5, claim_generation=claim_generation)
@@ -595,7 +601,10 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
                 request_fingerprint=fingerprint,
             )
         with _heartbeat(job_id, claim_generation):
-            with deadline(config.GENERATION_TIMEOUT_SECONDS, "Exam generation"):
+            remaining = expires_at - time.monotonic()
+            if remaining <= 0:
+                raise DeadlineExceeded("Exam generation deadline expired")
+            with deadline(remaining, "Exam generation"):
                 result = generate_exams(
                     str(document["id"]),
                     tasks,
@@ -825,10 +834,14 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
             exc_info=True,
             extra={"event": "job_failed", "stage": "failed"},
         )
-        if self.request.retries < self.max_retries and _is_retryable_generation_error(exc):
+        if (
+            self.request.retries < self.max_retries
+            and _is_retryable_generation_error(exc)
+            and expires_at - time.monotonic() > config.TASK_RETRY_DELAY_SECONDS
+        ):
             repositories.retry_job(job_id, _error_code(exc), _public_error_message(exc, "Exam generation"), claim_generation=claim_generation)
             increment("genexam_jobs", type="exam_generation", status="retrying")
-            raise self.retry(exc=exc, countdown=15)
+            raise self.retry(exc=exc, countdown=config.TASK_RETRY_DELAY_SECONDS)
         repositories.fail_job(job_id, _error_code(exc), _public_error_message(exc, "Exam generation"), claim_generation=claim_generation)
         _record_terminal_evaluation(
             job_id, status="failed", error_code=_error_code(exc),
@@ -867,6 +880,7 @@ def recover_stale_jobs() -> dict[str, int]:
             ingest_document.apply_async(args=[str(job["id"])], task_id=str(job["id"]))
         elif job["type"] == "exam_generation":
             generate_exam.apply_async(args=[str(job["id"])], task_id=str(job["id"]))
+        repositories.mark_job_dispatched(str(job["id"]))
     return {"requeued": len(stale)}
 
 

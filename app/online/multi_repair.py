@@ -13,6 +13,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from app import config
+from app.deadlines import deadline_slot, sleep_with_deadline
 from app.llm.client import request_structured
 from app.llm.prompt_data import prompt_json
 from app.llm.schemas import repair_response_model
@@ -418,7 +419,7 @@ class _ProviderRateLimiter:
                     requests.append(now)
                     tokens.append((now, estimated_tokens))
                     return
-            time.sleep(min(wait, 1.0))
+            sleep_with_deadline(min(wait, 1.0))
 
 
 _RATE_LIMITER = _ProviderRateLimiter()
@@ -997,7 +998,7 @@ def _execute_batch(requests: list[_BatchRequest]) -> None:
             ],
             include_metadata=True,
         )
-        with _REPAIR_CALL_GATE:
+        with deadline_slot(_REPAIR_CALL_GATE):
             raw = request_structured(
                 client, prompt, response_model=response_model,
                 schema_name=f"{agent}_repair_response", agent=f"{agent}_repairer",
@@ -1469,7 +1470,7 @@ def repair_question_specialized(
                 if row is not None:
                     break
                 if operational_attempt < 3:
-                    time.sleep(0.25 * (2 ** (operational_attempt - 1)))
+                    sleep_with_deadline(0.25 * (2 ** (operational_attempt - 1)))
                     payload["corrective_retry"] = last_error
             if row is None:
                 base_result.update(

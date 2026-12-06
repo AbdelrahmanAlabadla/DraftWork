@@ -49,12 +49,15 @@ def test_compact_validator_prompt_stores_shared_evidence_once():
     assert prompt.count('"c1"') >= 3  # registry key plus two explicit boundaries
 
 
-def test_corrective_retry_is_bounded_and_does_not_repeat_schema():
+def test_corrective_retry_preserves_task_and_bounds_diagnostics_without_repeating_schema():
     prompt = "P" * 100_000
     previous = "O" * 100_000
     result = DeepSeekClient._corrective_input(
         prompt, previous, "bad field", {"schema": "S" * 100_000}, ["q1"],
     )
-    assert len(result) < 35_000
+    assert result.startswith(prompt)
+    assert len(result) - len(prompt) < 9_000
+    assert result.count("O" * 8000) == 1
+    assert "O" * 8001 not in result
     assert "Expected JSON Schema" not in result
     assert "q1" in result

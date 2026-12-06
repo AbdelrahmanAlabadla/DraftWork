@@ -105,6 +105,16 @@ class HtmlPdfRenderer:
             return self._browser
 
     async def render_document(self, document_ir: dict[str, Any]) -> bytes:
+        """Render with a total wall-clock ceiling across all browser operations."""
+        try:
+            return await asyncio.wait_for(
+                self._render_document_inner(document_ir),
+                timeout=float(config.PDF_EXPORT_TOTAL_TIMEOUT_SECONDS),
+            )
+        except asyncio.TimeoutError as exc:
+            raise HtmlPdfError("HTML-to-PDF rendering exceeded its total time limit.") from exc
+
+    async def _render_document_inner(self, document_ir: dict[str, Any]) -> bytes:
         self._bind_to_running_loop()
         async with self._semaphore:
             browser = await self._ensure_browser()

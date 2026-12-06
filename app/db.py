@@ -21,6 +21,18 @@ class DatabaseUnavailable(RuntimeError):
     """Raised when evaluation storage has no usable PostgreSQL connection."""
 
 
+def _connect_kwargs() -> dict[str, object]:
+    """Connection options shared by every pooled connection."""
+    kwargs: dict[str, object] = {
+        "connect_timeout": config.POSTGRES_CONNECT_TIMEOUT_SECONDS,
+    }
+    if config.POSTGRES_STATEMENT_TIMEOUT_SECONDS > 0:
+        kwargs["options"] = (
+            f"-c statement_timeout={config.POSTGRES_STATEMENT_TIMEOUT_SECONDS * 1000}"
+        )
+    return kwargs
+
+
 def open_pool(*, wait: bool = True) -> bool:
     """Open the shared pool, logging and returning False when PostgreSQL is down."""
     global _pool
@@ -32,14 +44,14 @@ def open_pool(*, wait: bool = True) -> bool:
             _pool = ConnectionPool(
                 conninfo=config.DATABASE_URL,
                 min_size=0,
-                max_size=5,
-                timeout=3,
+                max_size=config.POSTGRES_POOL_MAX_SIZE,
+                timeout=config.POSTGRES_POOL_TIMEOUT_SECONDS,
                 open=False,
-                kwargs={"connect_timeout": 3},
+                kwargs=_connect_kwargs(),
             )
         pool = _pool
     try:
-        pool.open(wait=wait, timeout=3)
+        pool.open(wait=wait, timeout=config.POSTGRES_POOL_TIMEOUT_SECONDS)
         return True
     except Exception as exc:
         logger.warning(
@@ -65,7 +77,7 @@ def connection() -> Iterator[Connection]:
         raise DatabaseUnavailable("DATABASE_URL is not configured or PostgreSQL is unavailable")
     assert _pool is not None
     try:
-        with _pool.connection(timeout=3) as conn:
+        with _pool.connection(timeout=config.POSTGRES_POOL_TIMEOUT_SECONDS) as conn:
             yield conn
     except (OperationalError, PoolTimeout) as exc:
         raise DatabaseUnavailable(str(exc)) from exc

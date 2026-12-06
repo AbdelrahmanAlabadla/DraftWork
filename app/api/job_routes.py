@@ -39,8 +39,17 @@ from app.exports.document_ir import build_document_ir
 
 
 router = APIRouter(prefix="/api/v1", tags=["jobs"])
+logger = get_logger("JOBS")
+_docx_slots = threading.BoundedSemaphore(config.DOCX_EXPORT_CONCURRENCY)
 _upload_slots = threading.BoundedSemaphore(2)
 
+
+def _log_export_failure(kind: str, exam_id: str, exc: BaseException) -> None:
+    """Record an export failure without leaking exam content into logs."""
+    logger.warning(
+        "Export unavailable | kind=%s | exam_id=%s | error=%s",
+        kind, exam_id, type(exc).__name__,
+    )
 
 
 def _document_for_actor(document_id: str, session_id: str, user_id: str | None):
@@ -652,12 +661,20 @@ async def export_pdf(
 ) -> StreamingResponse:
     record = _owned_exam(exam_id, session_id, user_id)
     selected = _selected_models(record, body)
-    archive = await _pdf_document_archive(record, selected)
+    try:
+        archive = await _pdf_document_archive(record, selected)
+    except Exception as exc:
+        _log_export_failure("pdf", exam_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Export is temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     return _zip_response(archive)
 
 
 @router.post("/exams/{exam_id}/export/docx")
-def export_docx(
+async def export_docx(
     exam_id: str,
     body: DocumentExportRequest | None = None,
     session_id: str = Depends(require_session_id),
@@ -665,5 +682,34 @@ def export_docx(
 ) -> StreamingResponse:
     record = _owned_exam(exam_id, session_id, user_id)
     selected = _selected_models(record, body)
-    archive = _document_archive(record, selected, "docx", render_exam_docx, render_answers_docx)
+    if not _docx_slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail="Export is temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        )
+
+    def build_archive():
+        try:
+            return _document_archive(record, selected, "docx", render_exam_docx, render_answers_docx)
+        finally:
+            _docx_slots.release()
+
+    try:
+        try:
+            export = asyncio.get_running_loop().run_in_executor(None, build_archive)
+        except BaseException:
+            _docx_slots.release()
+            raise
+        archive = await asyncio.wait_for(
+            asyncio.shield(export),
+            timeout=float(config.DOCX_EXPORT_TOTAL_TIMEOUT_SECONDS),
+        )
+    except Exception as exc:
+        _log_export_failure("docx", exam_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Export is temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     return _zip_response(archive)
