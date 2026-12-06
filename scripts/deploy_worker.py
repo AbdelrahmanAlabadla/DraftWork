@@ -256,21 +256,21 @@ def prepare_rollback(project: str, candidate: str, config_file: Path,
                      database: dict[str, str]) -> RollbackRelease:
     images = {service: image_identity(container, container=True)
               for service, container in (("API", API), ("WORKER", WORKER))}
-    identity = json.loads(checked(
+    identity = private_json(
         ["docker", "run", "--rm", "--network", "none", "--entrypoint", "python",
          candidate, "-c", ROLLBACK_IDENTITY],
-        show_output=False, timeout=30,
-    ).stdout)
+        env={},
+    )
     revision = database_revision(database)
     if identity["schema"] != revision:
         raise SystemExit("The candidate changes the schema. Same-schema rollback is unavailable.")
     env = {"LLM_PROVIDER": "deepseek"}
     for service, image in images.items():
-        prior = json.loads(checked(
+        prior = private_json(
             ["docker", "run", "--rm", "--network", "none", "--entrypoint", "python",
              image, "-c", ROLLBACK_IDENTITY],
-            show_output=False, timeout=30,
-        ).stdout)
+            env={},
+        )
         if prior != identity:
             raise SystemExit("Previous image schema or account-retention code differs from the candidate")
         tag = f"genexam-rollback:{image.removeprefix('sha256:')}"

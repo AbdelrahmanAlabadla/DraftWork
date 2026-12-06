@@ -44,6 +44,19 @@ def redact(value: str, secrets: set[str]) -> str:
     return value
 
 
+def read_identifier(command: list[str], pattern: str) -> str:
+    """Return a validated machine identifier without routing it through logs."""
+    try:
+        result = subprocess.run(command, cwd=ROOT, encoding="utf-8", capture_output=True,
+                                timeout=15, check=True)
+        value = result.stdout.removesuffix("\n")
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        raise SystemExit("Could not read the release identifier") from None
+    if not re.fullmatch(pattern, value):
+        raise SystemExit("Invalid release identifier")
+    return value
+
+
 def run(command: list[str], *, timeout: int | None = None,
         show_output: bool = True, env: dict | None = None,
         input_text: str | None = None) -> subprocess.CompletedProcess:

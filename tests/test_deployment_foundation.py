@@ -100,6 +100,8 @@ def test_versioned_upload_is_session_owned_and_queued(monkeypatch, tmp_path):
 
     monkeypatch.setattr(repositories, "create_document_with_job", create_document_with_job)
     monkeypatch.setattr("app.api.job_routes.job_service.enqueue_ingestion", lambda job_id: None)
+    dispatched = []
+    monkeypatch.setattr(repositories, "mark_job_dispatched", dispatched.append)
 
     client = TestClient(app)
     pdf = _valid_pdf_bytes()
@@ -109,6 +111,7 @@ def test_versioned_upload_is_session_owned_and_queued(monkeypatch, tmp_path):
     )
 
     assert response.status_code == 202
+    assert dispatched == ["22222222-2222-4222-8222-222222222222"]
     assert captured["session_id"] == session["id"]
     assert captured["size_bytes"] == len(pdf)
     assert response.json()["status"] == "queued"
@@ -140,7 +143,7 @@ def test_generation_limits_match_agreed_configuration():
     assert exc.value.status_code == 400
     assert "50" in str(exc.value.detail)
     assert config.MAX_MODELS_PER_GENERATION == 4
-    assert config.MAX_ACTIVE_GENERATION_JOBS_PER_SESSION == 2
+    assert config.MAX_ACTIVE_GENERATION_JOBS_PER_SESSION == config.MAX_ACTIVE_GENERATION_JOBS_PER_ACCOUNT == 1
     assert config.GENERATION_REQUESTS_PER_MINUTE == 2
 
 
@@ -152,16 +155,16 @@ def test_generation_task_has_1300_second_hard_timeout():
 def test_online_generation_parallelism_has_fifty_call_ceiling():
     assert config.MAX_PARALLEL_GENERATION_CALLS == 50
     assert config.LLM_JOB_CONCURRENCY_LIMIT == 50
-    assert config.MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS == 10
-    assert config.MAX_PARALLEL_VALIDATOR_CALLS == 30
+    assert config.MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS == 50
+    assert config.MAX_PARALLEL_VALIDATOR_CALLS == 50
     assert config.MAX_PARALLEL_CATALOG_CALLS == 50
     assert config.MAX_PARALLEL_DUPLICATE_VALIDATOR_CALLS == 50
     assert config.DEEPSEEK_CONCURRENCY_LIMIT == 50
 
 
-def test_ingestion_task_does_not_limit_downstream_pipeline_runtime():
-    assert ingest_document.time_limit is None
-    assert ingest_document.soft_time_limit is None
+def test_ingestion_task_has_agreed_wall_clock_limits():
+    assert ingest_document.time_limit == 600
+    assert ingest_document.soft_time_limit == 590
 
 
 def test_worker_uses_terminable_process_pool_and_process_liveness_healthcheck():
