@@ -31,6 +31,11 @@ if APP_ENV not in {"local", "test", "production"}:
     raise ValueError("APP_ENV must be local, test, or production")
 IS_PRODUCTION: bool = APP_ENV == "production"
 
+HSTS_MAX_AGE: int = int(_env("HSTS_MAX_AGE", "31536000") or "31536000")
+if HSTS_MAX_AGE < 0:
+    raise ValueError("HSTS_MAX_AGE must be nonnegative")
+HSTS_INCLUDE_SUBDOMAINS: bool = _env_bool("HSTS_INCLUDE_SUBDOMAINS", True)
+
 PDF_EXPORT_CONCURRENCY: int = max(
     1, min(4, int(_env("PDF_EXPORT_CONCURRENCY", "2") or "2"))
 )

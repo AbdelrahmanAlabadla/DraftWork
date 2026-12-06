@@ -146,14 +146,20 @@ export async function initAuthNavigation() {
   }
   await updateDashboardLink();
   clerk.addListener(async () => {
+    const signedIn = Boolean(clerk.isSignedIn);
+    const signedOut = wasSignedIn && !signedIn;
+    wasSignedIn = signedIn;
     renderNavigation(clerk);
-    await updateDashboardLink();
-    if (clerk.isSignedIn) await claimSession().catch(() => {});
-    if (wasSignedIn && !clerk.isSignedIn) {
-      // Any Clerk sign-out path, including UserButton, asks FastAPI to replace
-      // the account-owned cookie with a clean anonymous DraftWork session.
-      await fetch("/api/v1/me", { credentials: "same-origin" }).catch(() => {});
+    const dashboardUpdate = updateDashboardLink();
+    if (signedOut) {
+      lastClaimedSessionId = null;
+      await fetch("/api/v1/auth/session/reset", {
+        method: "POST",
+        credentials: "same-origin",
+        keepalive: true,
+      }).catch(() => {});
     }
-    wasSignedIn = Boolean(clerk.isSignedIn);
+    if (signedIn) await claimSession().catch(() => {});
+    await dashboardUpdate;
   });
 }

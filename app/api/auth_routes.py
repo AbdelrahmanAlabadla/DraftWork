@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 from typing import Literal
 
-from app import config
+from app import config, db
 from app.api import repositories
 from app.api.account_legal import account_status, record_confirmation
 from app.api.session_middleware import require_session_id, require_user_id
@@ -63,6 +63,37 @@ def claim_current_session(
 def logout(request: Request, _user_id: str = Depends(require_user_id)) -> dict[str, str]:
     request.state.rotate_session_after_response = True
     return {"status": "signed_out"}
+
+
+@router.post("/auth/session/reset", status_code=204)
+def reset_work_session(request: Request) -> Response:
+    """Clean up the work session after Clerk has already signed out."""
+    url = request.url
+    host = url.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if url.scheme == "https" else 80
+    port = f":{url.port}" if url.port is not None and url.port != default_port else ""
+    expected_origin = f"{url.scheme}://{host}{port}"
+    if (
+        request.headers.getlist("origin") != [expected_origin]
+        or request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"])
+    ):
+        return Response(status_code=403, headers={"Cache-Control": "no-store"})
+
+    token = request.cookies.get(config.SESSION_COOKIE_NAME)
+    if token:
+        try:
+            repositories.revoke_session_by_token_hash(repositories.hash_session_token(token))
+        except db.DatabaseUnavailable as exc:
+            raise HTTPException(503, detail="Database unavailable") from exc
+
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.delete_cookie(
+        config.SESSION_COOKIE_NAME, path="/", secure=config.SESSION_COOKIE_SECURE,
+        httponly=True, samesite=config.SESSION_COOKIE_SAMESITE,
+    )
+    return response
 
 
 @router.get("/me")

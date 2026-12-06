@@ -71,6 +71,11 @@ def test_config_fingerprint_ignores_child_order_but_tracks_tasks():
     assert changed != left
 
 
+def test_advance_stops_before_loading_runs_for_unowned_benchmark(monkeypatch):
+    monkeypatch.setattr(benchmarks.db, "connection", lambda: _FakeConnection([None]))
+    assert benchmarks.advance_benchmark("benchmark", session_id="other", user_id="other") is None
+
+
 def test_validate_config_normalizes_question_counts(monkeypatch):
     class _Document(dict):
         pass

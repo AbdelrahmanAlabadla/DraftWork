@@ -128,4 +128,4 @@ def _clean_previous_run() -> None:
 
 if __name__ == "__main__":
     _clean_previous_run()
-    uvicorn.run("app.api.main:app", host=HOST, port=PORT)
+    uvicorn.run("app.api.main:application", host=HOST, port=PORT, access_log=False)

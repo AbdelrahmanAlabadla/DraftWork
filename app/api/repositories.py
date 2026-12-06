@@ -123,6 +123,17 @@ def revoke_session(session_id: str) -> None:
         conn.commit()
 
 
+def revoke_session_by_token_hash(token_hash: str) -> None:
+    with db.connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """UPDATE sessions SET revoked_at = CURRENT_TIMESTAMP,
+                          expires_at = CURRENT_TIMESTAMP
+                   WHERE token_hash = %s AND revoked_at IS NULL""",
+                (token_hash,),
+            )
+        conn.commit()
+
 def get_user_by_clerk_id(clerk_user_id: str) -> dict[str, Any] | None:
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:

@@ -19,7 +19,9 @@ from app.errors import ErrorCode, public_error_payload
 
 def _needs_session(path: str) -> bool:
     # The versioned API owns durable session and account state.
-    return path.startswith("/api/v1/") and path != "/api/v1/auth/config"
+    return path.startswith("/api/v1/") and path.rstrip("/") not in {
+        "/api/v1/auth/config", "/api/v1/auth/session/reset",
+    }
 
 
 def _denied(status: int, code: str) -> JSONResponse:
@@ -77,6 +79,12 @@ class SessionMiddleware(BaseHTTPMiddleware):
             return RedirectResponse("/sign-in.html?" + urlencode({"redirect_url": destination}), status_code=303)
         if identity is None and protected:
             return _denied(401, "authentication_required")
+
+        if identity is None:
+            response = await call_next(request)
+            if path.startswith("/api/v1/me"):
+                response.headers["Cache-Control"] = "private, no-store"
+            return response
 
         cookie_name = config.SESSION_COOKIE_NAME
         raw_token = request.cookies.get(cookie_name)

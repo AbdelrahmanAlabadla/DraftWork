@@ -245,6 +245,23 @@ def benchmark_detail(
     return result
 
 
+@router.post("/benchmarks/{benchmark_id}/advance")
+def benchmark_advance(
+    benchmark_id: str,
+    session_id: str = Depends(require_session_id),
+    user_id: str = Depends(require_user_id),
+) -> dict[str, Any]:
+    try:
+        result = benchmarks.advance_benchmark(
+            benchmark_id, session_id=session_id, user_id=user_id
+        )
+    except db.DatabaseUnavailable as exc:
+        raise _handle_database_unavailable(exc)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Benchmark not found")
+    return benchmark_detail(benchmark_id, session_id=session_id, user_id=user_id)
+
+
 @router.post("/benchmarks/{benchmark_id}/cancel")
 def benchmark_cancel(
     benchmark_id: str,

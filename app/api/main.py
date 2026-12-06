@@ -21,6 +21,7 @@ from app.api.auth_routes import router as auth_router
 from app.api.evaluation_routes import router as evaluation_router
 from app.api.job_routes import router as job_router
 from app.api.routes import router
+from app.api.security_headers import SecurityHeadersMiddleware
 from app.api.session_middleware import SessionMiddleware
 from app.logging_conf import configure_logging, get_logger, set_request_id
 from app.errors import AppError, ErrorCode, public_error_payload
@@ -98,10 +99,6 @@ async def request_logging(request: Request, call_next):
         response = await call_next(request)
         elapsed = time.perf_counter() - start
         response.headers["X-Request-ID"] = request_id
-        if config.IS_PRODUCTION:
-            response.headers["Strict-Transport-Security"] = (
-                "max-age=31536000; includeSubDomains"
-            )
         get_logger("API").info(
             "Request completed | method=%s | path=%s | status=%d | time=%.3fs",
             request.method,
@@ -146,10 +143,6 @@ async def request_logging(request: Request, call_next):
             status=500,
         )
         headers = {"X-Request-ID": request_id}
-        if config.IS_PRODUCTION:
-            headers["Strict-Transport-Security"] = (
-                "max-age=31536000; includeSubDomains"
-            )
         return JSONResponse(
             status_code=500,
             content=public_error_payload(
@@ -250,3 +243,7 @@ def root() -> dict[str, object]:
             "GET /health",
         ],
     }
+
+
+# Wrap framework-generated error responses as well as normal routes.
+application = SecurityHeadersMiddleware(app)

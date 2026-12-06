@@ -683,11 +683,20 @@ const scheduleEstimate = debounce(() => {
 
 function schedulePoll() {
   if (state.poll) window.clearTimeout(state.poll);
-  if (state.view === "detail" && state.detail && ["queued", "running"].includes(state.detail.status)) {
-    state.poll = window.setTimeout(() => {
-      loadDetail().catch(() => {});
-    }, 5000);
-  }
+  const detail = state.detail;
+  if (state.view !== "detail" || !detail || !["queued", "running"].includes(detail.status)) return;
+  state.poll = window.setTimeout(async () => {
+    if (state.view !== "detail" || state.detail !== detail) return;
+    try {
+      const updated = await apiPost(`/benchmarks/${encodeURIComponent(detail.benchmark_id)}/advance`);
+      if (state.view !== "detail" || state.detail !== detail) return;
+      state.detail = updated;
+      render();
+      schedulePoll();
+    } catch (error) {
+      if (error.retryable && state.view === "detail" && state.detail === detail) schedulePoll();
+    }
+  }, 5000);
 }
 
 async function submitBenchmark() {

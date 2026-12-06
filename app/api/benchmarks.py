@@ -7,7 +7,7 @@ the normal Celery worker.  This module only orchestrates configuration,
 sequencing, persistence, and comparison.
 
 The orchestration is polling-driven.  ``advance_benchmark`` is called by the
-status endpoint: it takes a PostgreSQL advisory lock for the benchmark, observes
+advancement endpoint: it takes a PostgreSQL advisory lock for the benchmark, observes
 the current run, starts the next run when the previous one finished, and
 finalizes the benchmark when all runs are done.  All state transitions are
 idempotent so repeated polls cannot enqueue a run twice.
@@ -531,7 +531,9 @@ def _enqueue_next_run(benchmark_id: str) -> dict[str, Any] | None:
     return {"id": run_id, "run_index": run_index, "job_id": job_id, "exam_id": exam_id}
 
 
-def advance_benchmark(benchmark_id: str) -> dict[str, Any] | None:
+def advance_benchmark(
+    benchmark_id: str, *, session_id: str, user_id: str
+) -> dict[str, Any] | None:
     """Observe the current run and move the benchmark forward (idempotent).
 
     Concurrency: the read/enqueue decision happens under a benchmark advisory
@@ -547,7 +549,7 @@ def advance_benchmark(benchmark_id: str) -> dict[str, Any] | None:
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"benchmark:{benchmark_id}",),
             )
-            benchmark = _benchmark_row(cursor, benchmark_id)
+            benchmark = _owned_benchmark(cursor, benchmark_id, session_id, user_id)
             if benchmark is None:
                 return None
             if str(benchmark.get("status") or "") in TERMINAL_STATUSES:
@@ -1128,10 +1130,8 @@ def _benchmark_payload(
 
 
 def get_benchmark(
-    benchmark_id: str, *, session_id: str, user_id: str, advance: bool = True
+    benchmark_id: str, *, session_id: str, user_id: str
 ) -> dict[str, Any] | None:
-    if advance:
-        advance_benchmark(benchmark_id)
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             row = _owned_benchmark(cursor, benchmark_id, session_id, user_id)
