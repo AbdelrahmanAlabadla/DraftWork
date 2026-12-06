@@ -1,8 +1,28 @@
 from __future__ import annotations
 import numpy as np
+import gzip
+import json
 
 from app.offline import processed_cache
 from app.offline import pipeline
+
+
+def test_title_prompt_patch_keeps_existing_processed_cache_reusable(monkeypatch, tmp_path):
+    monkeypatch.setattr(processed_cache.config, "PROCESSED_DOCUMENT_CACHE_DIR", str(tmp_path))
+    current = processed_cache.processing_versions()
+    compatible = {**current, "title_generator_code_sha256": processed_cache._LEGACY_TITLE_HASHES[0]}
+    sha256 = "f" * 64
+    key = processed_cache.processed_document_key(sha256, versions=compatible)
+    path = processed_cache._cache_path(key)
+    path.parent.mkdir()
+    with gzip.open(path, "wt", encoding="utf-8") as output:
+        json.dump({"processed_document_key": key, "file_sha256": sha256,
+                   "processing_versions": compatible, "structure": {}}, output)
+    assert processed_cache.load_processed_document(sha256)["processed_document_key"] == key
+    assert processed_cache.load_processed_document_by_key(key) is not None
+    monkeypatch.setattr(processed_cache.config, "PARSER_PIPELINE_VERSION", "incompatible")
+    assert processed_cache.load_processed_document(sha256) is None
+    assert processed_cache.load_processed_document_by_key(key) is None
 
 
 def test_processed_key_tracks_file_and_every_processing_version(monkeypatch):

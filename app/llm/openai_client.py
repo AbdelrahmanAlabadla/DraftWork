@@ -101,6 +101,11 @@ class OpenAIClient(DeepSeekClient):
     def _reasoning_effort(self, agent: str) -> str:
         return self.reasoning_effort
 
+    async def _sdk_request(self, *, timeout: float, agent: str = "", **kwargs):
+        # DraftWork sends complete, stateless Responses requests.
+        kwargs["store"] = False
+        return await super()._sdk_request(timeout=timeout, agent=agent, **kwargs)
+
     def _capture_usage(
         self, response: Any, agent: str, *, duration_ms: int | None = None,
         record_request_event: bool = True,

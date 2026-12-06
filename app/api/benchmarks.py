@@ -30,6 +30,7 @@ from app import config, db
 from app.api import evaluation_store, repositories
 from app.api.repositories import sanitize_jsonb
 from app.jobs import service as job_service
+from app.privacy import redact_paths
 
 QUESTION_TYPES = (
     "mcq",
@@ -1062,7 +1063,7 @@ def _run_rows(cursor: Any, benchmark_id: str) -> list[dict[str, Any]]:
             "job_stage": str(row.get("job_stage") or "") or None,
             "created_at": created.isoformat() if created else None,
             "finished_at": finished.isoformat() if finished else None,
-            "error_message": row.get("error_message"),
+            "error_message": redact_paths(row.get("error_message") or "") or None,
             "requested": int(row.get("questions_requested") or 0),
             "generated": int(row.get("generated_first") or 0),
             "final_valid": int(row.get("final_valid") or 0),
@@ -1110,7 +1111,7 @@ def _benchmark_payload(
         "created_at": created.isoformat() if created else None,
         "started_at": row["started_at"].isoformat() if row.get("started_at") else None,
         "finished_at": row["finished_at"].isoformat() if row.get("finished_at") else None,
-        "error_message": row.get("error_message"),
+        "error_message": redact_paths(row.get("error_message") or "") or None,
         "config": config_payload,
         "config_fingerprint": config_fingerprint(config_payload),
         "reproducibility": dict(row.get("reproducibility") or {}),
@@ -1166,7 +1167,7 @@ def list_benchmarks(
                 "config": dict(row.get("config") or {}),
                 "estimate": (row.get("summary") or {}).get("estimate"),
                 "summary": _summarize_list_row(row),
-                "error_message": row.get("error_message"),
+                "error_message": redact_paths(row.get("error_message") or "") or None,
             }
             for row in rows
         ]

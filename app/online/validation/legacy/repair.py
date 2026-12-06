@@ -371,6 +371,12 @@ def repair_exam(
                 f"repair: {qid} quantitative repair omitted a valid solution_certificate; rejected"
             )
             continue
+        if qtype in {"equation", "word_problem"}:
+            from app.online.multi_repair import _stale_dependent_error
+
+            if error := _stale_dependent_error(qtype, item, normalized):
+                warnings.append(f"repair: {qid} {error}; rejected")
+                continue
         normalized["question_id"] = stashed_id
         if stashed_slot_id:
             normalized["slot_id"] = stashed_slot_id

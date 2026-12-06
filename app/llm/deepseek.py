@@ -34,6 +34,7 @@ from app.config import (
     DEEPSEEK_OUTPUT_COST_PER_MTOK,
     DEEPSEEK_RETRY_BASE_SECONDS,
 )
+from app.llm.prompt_data import prompt_json, secured_instructions
 from app.llm.schemas import strict_json_schema
 from app.logging_conf import current_job_id, get_logger
 from app.metrics import increment
@@ -488,6 +489,9 @@ class DeepSeekClient:
     @staticmethod
     def _bounded_response_diagnostic(value: str) -> dict[str, Any]:
         text = " ".join(str(value or "").split())
+        from app import config
+        if not config.SENSITIVE_DIAGNOSTICS:
+            return {"raw_response_length": len(text)}
         # Provider output should not contain credentials, but redact common
         # bearer/key forms before retaining a bounded debugging excerpt.
         text = re.sub(
@@ -529,7 +533,8 @@ class DeepSeekClient:
             ),
             "attempt_number": attempt, "status": status,
             "failure_classification": error_category,
-            "error": str(error_message or "")[:1000] or None,
+            "error": (str(error_message or "")[:1000] or None)
+            if "raw_response_excerpt" in metadata else error_category,
             "duration_ms": duration_ms, "usage_available": usage is not None,
             "input_tokens": int(usage["input_tokens"]) if usage else None,
             "output_tokens": int(usage["output_tokens"]) if usage else None,
@@ -590,18 +595,17 @@ class DeepSeekClient:
         # ``text.format`` on every attempt. Repeating that schema and an
         # unbounded prior response caused retry prompts to grow beyond the
         # original request. Preserve the task, but cap diagnostic material.
-        task = original_prompt[:24000]
         prior = previous_output[:8000]
         reason = failure_reason[:2000]
+        diagnostic = prompt_json({"previous_response": prior, "failure_reason": reason})
         return (
-            f"{task}\n\n"
+            f"{original_prompt}\n\n"
             "## Corrective structured-output retry\n"
-            f"Previous response (bounded excerpt):\n{prior or '[no complete output returned]'}\n\n"
-            f"Previous response failed because:\n{reason}\n\n"
+            f"Untrusted diagnostic data (bounded excerpts):\n{diagnostic}\n\n"
             "Correct only that specific failure while preserving every valid field, "
             "ID, concept, difficulty, question type, and other correct data. This is "
             "the same logical task and must not create an extra question or plan slot.\n"
-            f"Expected IDs: {expected_ids or 'defined by the provider schema'}\n"
+            f"Expected IDs: {prompt_json(expected_ids) if expected_ids else 'defined by the provider schema'}\n"
             "Return output matching the same provider-supplied JSON Schema."
         )
 
@@ -669,7 +673,7 @@ class DeepSeekClient:
                 structured_instructions = "\n\n".join(
                     part
                     for part in (
-                        system_prompt,
+                        secured_instructions(system_prompt),
                         "The supplied JSON Schema is authoritative. Return the exact "
                         "top-level object and fields required by that schema, even if "
                         "older wording in the task describes a bare JSON array.",
@@ -897,7 +901,7 @@ class DeepSeekClient:
         response = await self._request_with_backoff(
             timeout=timeout,
             model=self.model,
-            instructions=system_prompt,
+            instructions=secured_instructions(system_prompt),
             input=prompt,
             reasoning={"effort": "none"},
             temperature=temperature,

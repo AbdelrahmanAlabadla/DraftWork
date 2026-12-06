@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from app import config
 from app.llm.client import request_structured
+from app.llm.prompt_data import prompt_json
 from app.llm.schemas import repair_response_model
 from app.logging_conf import current_job_id, get_logger
 from app.online.multi_validator import (
@@ -973,8 +974,8 @@ def _execute_batch(requests: list[_BatchRequest]) -> None:
         "repair_agent": agent,
         "questions": [request.payload for request in requests],
     }
-    prompt = "Repair these isolated DATA payloads:\n<REPAIR_DATA>\n" + json.dumps(
-        prompt_payload, ensure_ascii=False, separators=(",", ":"), default=str,
+    prompt = "Repair these isolated DATA payloads:\n<REPAIR_DATA>\n" + prompt_json(
+        prompt_payload, separators=(",", ":"), default=str,
     ) + "\n</REPAIR_DATA>"
     provider = _provider_name(client)
     _RATE_LIMITER.acquire(provider, max(1, len(prompt) // 4))

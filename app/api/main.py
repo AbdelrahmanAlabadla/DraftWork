@@ -25,6 +25,7 @@ from app.api.routes import router
 from app.api.security_headers import SecurityHeadersMiddleware
 from app.api.session_middleware import SessionMiddleware
 from app.logging_conf import configure_logging, get_logger, set_request_id
+from app.privacy import redact_paths
 from app.errors import AppError, ErrorCode, public_error_payload
 from app.metrics import increment, observe
 from app.exports.html_pdf import renderer as html_pdf_renderer
@@ -90,7 +91,7 @@ async def request_logging(request: Request, call_next):
     supplied_request_id = request.headers.get("X-Request-ID", "")
     request_id = (
         supplied_request_id
-        if _REQUEST_ID_RE.fullmatch(supplied_request_id)
+        if not config.IS_PRODUCTION and _REQUEST_ID_RE.fullmatch(supplied_request_id)
         else str(uuid.uuid4())
     )
     set_request_id(request_id)
@@ -165,7 +166,7 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
         content=public_error_payload(
-            exc.code, exc.message, request_id, retryable=exc.retryable
+            exc.code, redact_paths(exc.message), request_id, retryable=exc.retryable
         ),
     )
 
@@ -173,7 +174,7 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
 @app.exception_handler(HTTPException)
 async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "-")
-    message = str(exc.detail)
+    message = redact_paths(str(exc.detail))
     path = request.url.path
     lowered = message.lower()
     if exc.status_code == 404 and "/jobs/" in path:
@@ -226,7 +227,14 @@ async def validation_error_handler(
                 "Request validation failed",
                 request_id,
             ),
-            "validation": jsonable_encoder(exc.errors()),
+            "validation": jsonable_encoder([
+                {
+                    "type": error["type"],
+                    "loc": [redact_paths(part) if isinstance(part, str) else part for part in error["loc"]],
+                    "msg": redact_paths(error["msg"]),
+                }
+                for error in exc.errors()
+            ]),
         },
     )
 

@@ -4,11 +4,21 @@ import os
 import re
 
 from celery import Celery
+from celery.signals import setup_logging
 
 from app import config
+from app.logging_conf import configure_logging
 
 config.validate_runtime_config()
 SMOKE_ONLY = os.environ.get("DEPLOYMENT_SMOKE_ONLY") == "1"
+
+
+@setup_logging.connect
+def setup_worker_logging(**_kwargs) -> None:
+    configure_logging(config.LOG_LEVEL)
+    if not config.SENSITIVE_DIAGNOSTICS:
+        # Some provider SDKs print errors directly to standard streams.
+        celery_app.log.redirect_stdouts("WARNING")
 
 
 celery_app = Celery(

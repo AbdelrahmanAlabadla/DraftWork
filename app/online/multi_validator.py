@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from app import config
 from app.llm.client import request_structured
+from app.llm.prompt_data import prompt_json
 from app.llm.schemas import (
     SpecializedValidatorResponse,
     SpecializedValidatorVerdict,
@@ -1012,9 +1013,9 @@ def _compact_batch_payload(
 
 def _user_prompt(role: str, payloads: list[dict[str, Any]], *, corrective: str = "") -> str:
     prefix = f"{corrective}\n" if corrective else ""
-    return prefix + "Validate this isolated DATA payload:\n<VALIDATION_DATA>\n" + json.dumps(
+    return prefix + "Validate this isolated DATA payload:\n<VALIDATION_DATA>\n" + prompt_json(
         {"validator": role, **_compact_batch_payload(payloads)},
-        ensure_ascii=False, separators=(",", ":")
+        separators=(",", ":")
     ) + "\n</VALIDATION_DATA>"
 
 
@@ -1053,15 +1054,17 @@ def _parse_rows(role: str, raw: Any, expected_ids: set[str]) -> tuple[dict[str, 
         return {}, {qid: "invalid response envelope" for qid in expected_ids}
     valid: dict[str, dict[str, Any]] = {}
     errors: dict[str, str] = {}
+    seen: set[str] = set()
     for index, row in enumerate(raw["verdicts"]):
         qid = str(row.get("question_id") or "") if isinstance(row, dict) else ""
         if qid not in expected_ids:
             errors[qid or f"row_{index}"] = "unexpected or missing question_id"
             continue
-        if qid in valid:
+        if qid in seen:
             errors[qid] = "duplicate question_id"
             valid.pop(qid, None)
             continue
+        seen.add(qid)
         try:
             row = dict(row)
             if row.get("original_issue_checks") is None:

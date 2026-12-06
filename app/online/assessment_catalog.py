@@ -18,6 +18,7 @@ from pydantic import ConfigDict, Field, StrictBool, ValidationError, model_valid
 
 from app import config
 from app.llm.client import request_structured
+from app.llm.prompt_data import chunk_evidence, prompt_json
 from app.llm.factory import (
     assessment_compiler_identity,
     create_assessment_compiler_client,
@@ -2342,12 +2343,15 @@ def _read_compiler_cache(key: str) -> dict[str, Any] | None:
     ) else None
 
 
-def _write_compiler_cache(key: str, raw: dict[str, Any]) -> None:
+def _write_compiler_cache(
+    key: str, raw: dict[str, Any], *, source_document_hash: str | None = None,
+) -> None:
     path = _compiler_path(key)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "compiler_cache_key": key,
         "catalog_compiler_fingerprint": catalog_compiler_fingerprint(),
+        "source_document_hash": source_document_hash,
         "raw": raw,
     }
     handle, temporary_name = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=path.parent)
@@ -2443,29 +2447,15 @@ def _catalog_evidence_registry(
     batch: list[dict[str, Any]], batch_id: str,
 ) -> str:
     """Render one unambiguous parent/child registry for the compiler."""
-    lines = [f"CATALOG BATCH: {batch_id}", "", "ALLOWED CHILD CHUNKS:"]
-    current_parent: str | None = None
-    for index, chunk in enumerate(batch, 1):
-        child_id = str(chunk.get("child_id") or "").strip()
-        parent_id = str(chunk.get("parent_id") or "").strip()
-        parent_key = parent_id or f"missing-parent-for:{child_id}"
-        if parent_key != current_parent:
-            current_parent = parent_key
-            lines.extend([
-                "",
-                f"[PARENT SECTION: {parent_id or 'MISSING (child isolated)'}]",
-                f"Parent title: {str(chunk.get('parent_title') or '').strip() or '(untitled)'}",
-                "Parent IDs are context only and MUST NOT be used as evidence IDs.",
-            ])
-        lines.extend([
-            "",
-            f"[CHUNK {index}]",
-            f"Evidence ID: {child_id}",
-            f"Child title: {str(chunk.get('chunk_title') or chunk.get('title') or '').strip() or '(untitled)'}",
-            "Content:",
-            str(chunk.get("content") or "").strip(),
-        ])
-    return "\n".join(lines)
+    records = chunk_evidence(batch)
+    for record, chunk in zip(records, batch):
+        record["parent_id"] = chunk.get("parent_id")
+        record["subsection"] = record["subsection"] or chunk.get("title")
+    return prompt_json({
+        "batch_id": batch_id,
+        "parent_ids_are_context_only": True,
+        "allowed_child_chunks": records,
+    })
 
 
 def _catalog_retry_feedback(
@@ -3664,12 +3654,9 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
     if cached is not None and not _cached_catalog_matches_evidence(
         cached, processed_key, selected, source_document_hash
     ):
-        logger.warning(
-            "Assessment catalog cache rejected for retrieval mismatch | key=%s", key
-        )
+        logger.warning("Assessment catalog failed the retrieval binding check")
         cached = None
     if cached is not None:
-        logger.info("Assessment catalog cache hit | key=%s | tasks=%d", key, len(cached["tasks"]))
         return {
             "assessment_catalog": cached,
             "assessment_catalog_key": key,
@@ -3698,9 +3685,6 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
         if raw is not None:
             compatibility_cache_hit = True
             compiler_cache_hit = True
-            logger.info(
-                "Assessment catalog compatible cache migrated | key=%s", key
-            )
     client = None
     compiler_usage: dict[str, Any] = (
         {"source": "compatible_finalized_catalog", "provider_calls": 0}
@@ -3792,7 +3776,8 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                             batch_id=batch_id,
                             retry_diagnostics=retry_diagnostics,
                             preserved_content=preserved_content,
-                        ),
+                        )
+                        + "\n\nReturn exactly one JSON object matching the provider-supplied Catalog schema.",
                         response_model=response_model,
                         schema_name="assessment_catalog_batch",
                         agent="assessment_compiler",
@@ -3873,7 +3858,7 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                             preserved_content, {**normalized_result, "batch_complete": False}, strict=False,
                         )
                 else:
-                    _write_compiler_cache(batch_key, value)
+                    _write_compiler_cache(batch_key, value, source_document_hash=state.get("source_document_hash"))
                     usage = dict(getattr(batch_client, "last_usage", None) or {})
                     usage["catalog_batch_attempts"] = attempt
                     usage["compiler_duration_ms"] = round(
@@ -3890,7 +3875,10 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                     batch_index + 1, attempt, max_attempts, last_reason,
                 )
             if preserved_content.get("tasks") or preserved_content.get("fitb_bank") or preserved_content.get("assessment_profile"):
-                _write_compiler_cache(checkpoint_key, {"content": preserved_content, "diagnostics": retry_diagnostics})
+                _write_compiler_cache(
+                    checkpoint_key, {"content": preserved_content, "diagnostics": retry_diagnostics},
+                    source_document_hash=state.get("source_document_hash"),
+                )
             failure = CatalogBatchIncompleteError(batch_index, max_attempts, last_reason)
             return batch_index, preserved_content, {"catalog_batch_attempts": max_attempts}, False, failure
 
@@ -3918,7 +3906,7 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
             "batches": [completed[index][1] for index in range(len(batches))],
         }
         if isinstance(raw, dict) and raw.get("catalog_compilation_complete") is True:
-            _write_compiler_cache(compiler_key, raw)
+            _write_compiler_cache(compiler_key, raw, source_document_hash=state.get("source_document_hash"))
         elif failures:
             raw["unresolved_batches"] = [
                 {"batch_id": f"batch_{index + 1}", "reason": failures[index].reason,
@@ -3978,12 +3966,7 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
             "assessment_catalog_failure_reason": "no_source_supported_assessment_tasks",
         }
     _write_cache(key, payload)
-    logger.info(
-        "Assessment catalog %s | key=%s | tasks=%d",
-        "migrated" if compatibility_cache_hit else "compiled",
-        key,
-        len(payload["tasks"]),
-    )
+    logger.info("Assessment catalog ready | tasks=%d", len(payload["tasks"]))
     return {
         "assessment_catalog": payload,
         "assessment_catalog_key": key,

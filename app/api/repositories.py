@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app import config, db
+from app.privacy import redact_paths
 
 
 class ResourceNotFound(KeyError):
@@ -667,7 +668,7 @@ def create_generation_job(
     return result
 
 
-def create_generation_replay_job(*, source_job_id: str) -> dict[str, Any]:
+def create_generation_replay_job(*, source_job_id: str, user_id: str) -> dict[str, Any]:
     """Create one new job that may restore a failed job through generation only.
 
     The source job is never claimed, updated, or copied into the new job's audit
@@ -677,9 +678,12 @@ def create_generation_replay_job(*, source_job_id: str) -> dict[str, Any]:
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                """SELECT id, session_id, document_id, status, type, request_data
-                     FROM jobs WHERE id = %s FOR SHARE""",
-                (source_job_id,),
+                """SELECT j.id, j.session_id, j.document_id, j.status, j.type, j.request_data
+                     FROM jobs j JOIN exams e ON e.job_id = j.id
+                     JOIN sessions s ON s.id = j.session_id
+                    WHERE j.id = %s AND e.user_id = %s AND s.user_id = %s
+                    FOR SHARE OF j""",
+                (source_job_id, user_id, user_id),
             )
             source = cursor.fetchone()
     if source is None:
@@ -699,6 +703,7 @@ def create_generation_replay_job(*, source_job_id: str) -> dict[str, Any]:
     return create_generation_job(
         session_id=str(source["session_id"]),
         document_id=str(source["document_id"]),
+        user_id=user_id,
         request_data=request_data,
     )
 
@@ -718,9 +723,14 @@ def load_generation_replay_checkpoint(
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                """SELECT id, status, request_fingerprint, checkpoint_revision
-                     FROM jobs WHERE id = %s AND type = 'exam_generation' FOR SHARE""",
-                (source_job_id,),
+                """SELECT j.id, j.status, j.request_fingerprint, j.checkpoint_revision
+                     FROM jobs j
+                     JOIN exams source_exam ON source_exam.job_id = j.id
+                     JOIN exams target_exam ON target_exam.job_id = %s
+                    WHERE j.id = %s AND j.type = 'exam_generation'
+                      AND source_exam.user_id = target_exam.user_id
+                    FOR SHARE OF j""",
+                (target_job_id, source_job_id),
             )
             source = cursor.fetchone()
             if source is None or source["status"] != "failed":
@@ -1006,6 +1016,7 @@ def list_job_pipeline_events(job_id: str) -> list[dict[str, Any]]:
                      FROM exam_audit_events e
                      JOIN exams x ON x.id = e.exam_id
                     WHERE x.job_id = %s
+                      AND (e.job_id = x.job_id OR e.job_id IS NULL)
                       AND e.event_type IN ('pipeline_stage', 'model_recovery_progress')
                     ORDER BY e.created_at, e.id""",
                 (job_id,),
@@ -1158,6 +1169,7 @@ def recover_stale_jobs(stale_after_seconds: int) -> list[dict[str, Any]]:
 def retry_job(
     job_id: str, error_code: str, error_message: str, *, claim_generation: int
 ) -> None:
+    safe_message = redact_paths(str(error_message))[:1000]
     with db.connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(
@@ -1285,7 +1297,7 @@ def fail_job(
     job_id: str, error_code: str, error_message: str,
     *, claim_generation: int | None = None,
 ) -> None:
-    safe_message = str(error_message)[:1000]
+    safe_message = redact_paths(str(error_message))[:1000]
     with db.connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(
@@ -1396,10 +1408,11 @@ def append_exam_audit_event(
                       AND claim_generation = %s
                       AND checkpoint_revision = %s - 1
                       AND (request_fingerprint IS NULL OR request_fingerprint = %s)
+                      AND EXISTS (SELECT 1 FROM exams WHERE id = %s AND job_id = jobs.id)
                     RETURNING id""",
                 (
                     checkpoint_revision, request_fingerprint, job_id,
-                    claim_generation, checkpoint_revision, request_fingerprint,
+                    claim_generation, checkpoint_revision, request_fingerprint, exam_id,
                 ),
             )
             if cursor.fetchone() is None:
@@ -1439,7 +1452,7 @@ def get_exam_for_session(
                 cursor.execute(
                     """SELECT id AS exam_id, document_id, created_at, updated_at,
                                exams, warnings, metadata, evaluation, status, stage
-                       FROM exams WHERE id = %s AND session_id = %s""",
+                       FROM exams WHERE id = %s AND session_id = %s AND user_id IS NULL""",
                     (exam_id, session_id),
                 )
                 row = cursor.fetchone()
@@ -1450,7 +1463,7 @@ def get_exam_for_session(
                 """SELECT id AS exam_id, document_id, created_at, updated_at,
                            exams, warnings, metadata, evaluation, status, stage
                    FROM exams WHERE id = %s AND (
-                       session_id = %s OR user_id = %s
+                       (user_id IS NULL AND session_id = %s) OR user_id = %s
                    )""",
                 (exam_id, session_id, user_id),
             )
@@ -1467,10 +1480,12 @@ def list_exam_audit_events(
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
-                """SELECT id, exam_id, stage, event_type, payload, created_at
-                   FROM exam_audit_events WHERE exam_id = %s
-                   ORDER BY created_at, id""",
-                (exam_id,),
+                """SELECT a.id, a.exam_id, a.stage, a.event_type, a.payload, a.created_at
+                   FROM exam_audit_events a JOIN exams e ON e.id = a.exam_id
+                   WHERE a.exam_id = %s AND (a.job_id = e.job_id OR a.job_id IS NULL)
+                     AND (e.user_id = %s OR (e.user_id IS NULL AND e.session_id = %s))
+                   ORDER BY a.created_at, a.id""",
+                (exam_id, user_id, session_id),
             )
             return [dict(event) for event in cursor.fetchall()]
 

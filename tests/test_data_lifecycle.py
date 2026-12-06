@@ -163,3 +163,40 @@ def test_saved_exam_dependency_and_account_clerk_retry(tmp_path, monkeypatch):
                WHERE account_digest=%s""",
             (repositories.account_digest(clerk_id),),
         ).fetchone() == (None, {}, True)
+
+
+def test_production_logging_and_provider_diagnostics_omit_free_text(monkeypatch):
+    secret = "example-private-question-and-token"
+    record = logging.LogRecord("VALIDATION", logging.ERROR, __file__, 17, "Question: %s", (secret,), None)
+    record.event = "validation_failed"
+    record.duration_ms = 42
+    record.provider_request_id = secret
+    entry = json.loads(JsonFormatter(sensitive_diagnostics=False).format(record))
+    assert secret not in json.dumps(entry)
+    assert entry["event"] == "validation_failed"
+    assert entry["duration_ms"] == 42
+    monkeypatch.setattr(config, "SENSITIVE_DIAGNOSTICS", False)
+    assert DeepSeekClient._bounded_response_diagnostic(secret) == {"raw_response_length": len(secret)}
+
+
+def test_worker_redirects_sdk_stdout_to_protected_logging(monkeypatch):
+    from app.jobs import celery_app as worker
+
+    calls = []
+    monkeypatch.setattr(config, "SENSITIVE_DIAGNOSTICS", False)
+    monkeypatch.setattr(worker, "configure_logging", lambda level: calls.append(("configure", level)))
+    monkeypatch.setattr(worker.celery_app.log, "redirect_stdouts", lambda level: calls.append(("stdout", level)))
+    worker.setup_worker_logging()
+    assert calls == [("configure", config.LOG_LEVEL), ("stdout", "WARNING")]
+
+
+def test_openai_response_storage_opt_out(monkeypatch):
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "offline")
+
+    async def capture(_client, **kwargs):
+        return kwargs
+
+    monkeypatch.setattr(DeepSeekClient, "_sdk_request", capture)
+    result = asyncio.run(OpenAIClient()._sdk_request(timeout=10, input="sample"))
+    assert result["store"] is False
+    assert result["input"] == "sample"

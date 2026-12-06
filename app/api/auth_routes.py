@@ -9,6 +9,7 @@ from app.api import repositories
 from app.api.data_lifecycle import ErasureConflict, request_erasure
 from app.api.account_legal import account_status, record_confirmation
 from app.api.session_middleware import require_session_id, require_user_id
+from app.privacy import public_processing_metadata
 
 router = APIRouter(prefix="/api/v1", tags=["authentication"])
 
@@ -129,4 +130,4 @@ def erase_account(response: Response, user_id: str = Depends(require_user_id)) -
 
 @router.get("/me/exams")
 def my_exams(user_id: str = Depends(require_user_id)) -> dict[str, list[dict]]:
-    return {"exams": repositories.list_exams_for_user(user_id)}
+    return {"exams": public_processing_metadata(repositories.list_exams_for_user(user_id))}

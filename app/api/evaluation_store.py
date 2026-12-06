@@ -14,8 +14,9 @@ from typing import Any, Iterable
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app import db
+from app import config, db
 from app.api.repositories import sanitize_jsonb
+from app.privacy import redact_paths
 from app.online.eval_stats import (
     COUNT_FIELDS,
     REASON_FIELDS,
@@ -387,11 +388,14 @@ def evaluation_row(
         "catalog_cache": _outcome("catalog_cache"),
         "benchmark_id": str(benchmark_id) if benchmark_id else None,
         "failure_code": str(failure_code)[:120] if failure_code else None,
-        "failure_message": str(failure_message)[:1000] if failure_message else None,
+        "failure_message": (
+            str(failure_message)[:1000]
+            if failure_message and config.SENSITIVE_DIAGNOSTICS else None
+        ),
     }
 
 
-def insert_evaluation_run(row: dict[str, Any]) -> None:
+def insert_evaluation_run(row: dict[str, Any], *, require_job: bool = False) -> None:
     """Insert or update one run record.
 
     ``exam_id`` is the primary key, so a retried or resumed job that re-records
@@ -417,6 +421,10 @@ def insert_evaluation_run(row: dict[str, Any]) -> None:
     )
     with db.connection() as conn:
         with conn.cursor() as cursor:
+            if require_job:
+                cursor.execute("SELECT 1 FROM jobs WHERE id = %s FOR KEY SHARE", (row["job_id"],))
+                if not cursor.fetchone():
+                    return
             cursor.execute(
                 f"""INSERT INTO evaluation_runs ({', '.join(columns)})
                     VALUES ({placeholders})
@@ -436,6 +444,7 @@ def save_evaluation(
     duration_ms: int | None = None,
     outcomes: dict[str, Any] | None = None,
     benchmark_id: str | None = None,
+    require_job: bool = False,
 ) -> None:
     insert_evaluation_run(
         evaluation_row(
@@ -447,7 +456,8 @@ def save_evaluation(
             duration_ms=duration_ms,
             outcomes=outcomes,
             benchmark_id=benchmark_id,
-        )
+        ),
+        require_job=require_job,
     )
 
 
@@ -462,6 +472,7 @@ def save_terminal_failure(
     failure_code: str | None = None,
     failure_message: str | None = None,
     benchmark_id: str | None = None,
+    require_job: bool = False,
 ) -> None:
     """Record a failed or cancelled run so reliability is measurable per run.
 
@@ -489,7 +500,8 @@ def save_terminal_failure(
             failure_code=failure_code,
             failure_message=failure_message,
             benchmark_id=benchmark_id,
-        )
+        ),
+        require_job=require_job,
     )
 
 
@@ -2229,7 +2241,7 @@ def _job_detail(cursor: Any, job_id: Any) -> dict[str, Any] | None:
         "attempt_count": int(row.get("attempt_count") or 0),
         "max_attempts": int(row.get("max_attempts") or 0),
         "error_code": row.get("error_code"),
-        "error_message": row.get("error_message"),
+        "error_message": redact_paths(row.get("error_message") or "") or None,
         "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
         "started_at": row["started_at"].isoformat() if row.get("started_at") else None,
         "finished_at": row["finished_at"].isoformat() if row.get("finished_at") else None,

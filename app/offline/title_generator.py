@@ -29,6 +29,7 @@ from app.config import (
     TITLE_TEMPERATURE,
 )
 from app.llm.client import request_structured
+from app.llm.prompt_data import SECURITY_INSTRUCTION, prompt_json
 from app.llm.deepseek import DeepSeekClient
 from app.llm.schemas import StrictOutputModel
 from app.language import arabic_comparison_key, detect_language
@@ -869,13 +870,13 @@ def _generate_title(
 
     client = client or _make_client()
 
-    result = _attempt(client, main_prompt.format(content=preview), min_words, max_words)
+    result = _attempt(client, main_prompt.format(content=prompt_json(preview)), min_words, max_words)
     if result:
         return _finalize(result)
 
     # Once more with the stricter fallback prompt, up to the attempt budget.
     for _ in range(max(1, TITLE_MAX_ATTEMPTS - 1)):
-        result = _attempt(client, fallback_prompt.format(content=preview), min_words, max_words)
+        result = _attempt(client, fallback_prompt.format(content=prompt_json(preview)), min_words, max_words)
         if result:
             return _finalize(result)
 
@@ -894,9 +895,9 @@ def _build_batch_prompt(
     before: list[str],
 ) -> str:
     """Assemble a single prompt labeling ``previews``, aware of sibling titles."""
-    passages = "\n\n".join(f"{i}. {p}" for i, p in enumerate(previews, 1))
+    passages = "\n\n".join(f"{i}. {prompt_json(p)}" for i, p in enumerate(previews, 1))
     seen = "\n".join(
-        f"- {t}" for t in before if t
+        f"- {prompt_json(t)}" for t in before if t
     ) or "(none yet)"
     return (
         _TITLE_CORE
@@ -1006,7 +1007,7 @@ def generate_batch_titles(
     try:
         raw = client.chat(
             prompt,
-            system_prompt=None,
+            system_prompt=SECURITY_INSTRUCTION,
             temperature=TITLE_TEMPERATURE,
             max_tokens=max(400, len(contents) * 60),
             timeout=1800,
@@ -1180,13 +1181,13 @@ def _build_family_prompt(entries, before: list[str], *, structured_output: bool 
     headers narrower than their section header.
     """
     passages = "\n\n".join(
-        f"{i}. [{level.upper()}]\nBOOK HEADING: {heading}\n"
+        f"{i}. [{level.upper()}]\nBOOK HEADING: {prompt_json(heading)}\n"
         f"REQUIRED TITLE LANGUAGE: {'Arabic' if language == 'ar' else 'English'}\n"
-        f"REPRESENTATIVE CONTENT:\n{preview}"
+        f"REPRESENTATIVE CONTENT:\n{prompt_json(preview)}"
         for i, entry in enumerate(entries, 1)
         for level, preview, heading, language in [_unpack_entry(entry)]
     )
-    seen = "\n".join(f"- {t}" for t in before if t) or "(none yet)"
+    seen = "\n".join(f"- {prompt_json(t)}" for t in before if t) or "(none yet)"
     output_rule = (
         "Produce exactly one title for every passage and place the titles in the JSON titles array "
         "in passage order. Do not number the title strings."
@@ -1258,9 +1259,9 @@ def generate_family_batch_titles(
         if classification_entries is not None:
             classification_context = "\n\n".join(
                 "SOURCE EXCERPT: "
-                + representative_context(
+                + prompt_json(representative_context(
                     _unpack_entry(entry)[1], TITLE_CLASSIFICATION_CONTEXT_WORDS
-                )
+                ))
                 for entry in classification_entries
             )
             prompt += (
@@ -1292,7 +1293,7 @@ def generate_family_batch_titles(
         else:
             raw = client.chat(
                 prompt,
-                system_prompt=None,
+                system_prompt=SECURITY_INSTRUCTION,
                 temperature=TITLE_TEMPERATURE,
                 max_tokens=max(600, len(entries) * 60),
                 timeout=1800,
@@ -1351,21 +1352,21 @@ def regenerate_title(
     reject = list(dict.fromkeys(t for t in (reject or []) if t))
     used = used_titles or set()
     recent = list(dict.fromkeys(reject + sorted(used)))[: TITLE_CONTEXT_RECENT]
-    reject_str = ", ".join(f"{t!r}" for t in recent) or "(none)"
+    reject_str = prompt_json(recent)
     header = reject[0] if reject else "the previous attempt"
     expected_language = expected_language or detect_language(content)
 
     try:
         raw = client.chat(
             _REGENERATE_PROMPT.format(
-                header=header,
+                header=prompt_json(header),
                 max_words=max_words,
                 reject=reject_str,
-                content=preview,
-                book_heading=book_heading or "(none)",
+                content=prompt_json(preview),
+                book_heading=prompt_json(book_heading or "(none)"),
                 language="Arabic" if expected_language == "ar" else "English",
             ),
-            system_prompt=None,
+            system_prompt=SECURITY_INSTRUCTION,
             temperature=TITLE_TEMPERATURE,
             max_tokens=max(200, int(max_words * 14)),
             timeout=300,
@@ -1397,7 +1398,7 @@ def _attempt(client, prompt: str, min_words: int, max_words: int) -> str:
     try:
         raw = client.chat(
             prompt,
-            system_prompt=None,
+            system_prompt=SECURITY_INSTRUCTION,
             temperature=TITLE_TEMPERATURE,
             max_tokens=TITLE_MAX_TOKENS,
             timeout=1800,
@@ -1514,8 +1515,8 @@ def _verify_title(client, title: str, content: str) -> int | None:
     preview = representative_context(content, TITLE_REVIEW_CONTEXT_WORDS)
     try:
         raw = client.chat(
-            _VERIFY_PROMPT.format(title=title, content=preview),
-            system_prompt=None,
+            _VERIFY_PROMPT.format(title=prompt_json(title), content=prompt_json(preview)),
+            system_prompt=SECURITY_INSTRUCTION,
             temperature=TITLE_TEMPERATURE,
             max_tokens=TITLE_MAX_TOKENS,
             timeout=300,
@@ -1555,8 +1556,8 @@ def _generate_candidates(
     preview = representative_context(content, TITLE_REVIEW_CONTEXT_WORDS)
     try:
         raw = client.chat(
-            _CANDIDATES_PROMPT.format(header=header, n=n, preview=preview),
-            system_prompt=None,
+            _CANDIDATES_PROMPT.format(header=prompt_json(header), n=n, preview=prompt_json(preview)),
+            system_prompt=SECURITY_INSTRUCTION,
             temperature=TITLE_TEMPERATURE,
             max_tokens=max(300, TITLE_MAX_TOKENS * n),
             timeout=300,
@@ -1676,14 +1677,14 @@ def review_titles(parents, children, client=None) -> None:
                 verbatim = title_appears_in_text(item.title or "", item.content)
                 note = " (NOTE: this header text appears verbatim in the passage)" if verbatim else ""
                 entries.append(
-                    f"{i}. {label}: {item.title!r}{note}\n"
-                    f"   Book heading: {heading}\n"
-                    f"   Representative passage: {preview}"
+                    f"{i}. {label}: {prompt_json(item.title)}{note}\n"
+                    f"   Book heading: {prompt_json(heading)}\n"
+                    f"   Representative passage: {prompt_json(preview)}"
                 )
             prompt = _REVIEW_PROMPT + "\n\n## Passages to review\n\n" + "\n\n".join(entries)
             raw = client.chat(
                 prompt,
-                system_prompt=None,
+                system_prompt=SECURITY_INSTRUCTION,
                 temperature=TITLE_TEMPERATURE,
                 max_tokens=max(600, len(items) * 120),
                 timeout=1800,

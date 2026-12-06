@@ -21,6 +21,7 @@ from app.config import (
     MAX_COMPLETION_ATTEMPTS_PER_SLOT,
 )
 from app.llm.client import request_structured
+from app.llm.prompt_data import prompt_json
 from app.llm.factory import create_llm_client
 from app.llm.schemas import (
     global_exam_review_response_model,
@@ -155,12 +156,12 @@ def build_validator_prompt(
             str(chunk_id) for chunk_id in source_chunks if chunk_id
         ] if isinstance(source_chunks, dict) else []
         prompt_entries.append(cleaned)
-    evidence_payload = json.dumps(evidence_registry, ensure_ascii=False)
-    payload = json.dumps(prompt_entries, ensure_ascii=False)
+    evidence_payload = prompt_json(evidence_registry)
+    payload = prompt_json(prompt_entries)
     retry_context = (
         "\n\n## Corrective retry\n"
         "The previous structured response was rejected by code for this exact reason:\n"
-        f"{rejection_reason}\n"
+        f"{prompt_json(rejection_reason)}\n"
         "Return a fresh verdict for only the supplied question ID and preserve the exact schema."
         if rejection_reason else ""
     )
@@ -374,7 +375,7 @@ Return one root JSON object with a `repairs` array. Each item must include quest
 def build_repair_prompt(
     payload: List[Dict[str, Any]], *, include_metadata: bool = False,
 ) -> str:
-    block = json.dumps(payload, ensure_ascii=False, indent=None)
+    block = prompt_json(payload)
     metadata = (
         ',"repair_metadata":{"modified_fields":["field"],"changes":'
         '[{"field":"field","previous_value":"JSON value before",'

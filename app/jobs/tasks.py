@@ -271,6 +271,7 @@ def _record_terminal_evaluation(
             failure_code=error_code,
             failure_message=error_message,
             benchmark_id=request_data.get("benchmark_id"),
+            require_job=True,
         )
     except Exception as exc:
         logger.warning(
@@ -765,6 +766,7 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
                 duration_ms=int((time.perf_counter() - started) * 1000),
                 outcomes=summarize_pipeline_outcomes(result),
                 benchmark_id=request_data.get("benchmark_id"),
+                require_job=True,
             )
         except Exception as exc:
             logger.warning("Evaluation telemetry was not saved | exam_id=%s | error=%s", exam_id, exc)
