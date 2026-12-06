@@ -1022,8 +1022,7 @@ def _benchmark_summary(benchmark_id: str) -> dict[str, Any]:
         "failed_slots": failed_slots,
         "llm": llm,
         "cost_per_finalized_question_usd": (
-            round(llm["estimated_cost_usd"] / final_valid, 6)
-            if llm.get("estimated_cost_usd") is not None and final_valid else None
+            evaluation_store.cost_per_finalized_question(llm.get("estimated_cost_usd"), final_valid)
         ),
         "validation_rejection_reasons": validation_reasons,
         "generation_rejection_reasons": generation_reasons,

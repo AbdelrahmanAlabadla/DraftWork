@@ -6,6 +6,7 @@ from posixpath import normpath
 from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request
+from app.api import security_events
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
@@ -75,6 +76,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
         except ValueError:
             identity = None
             if not dashboard_page:
+                security_events.record(request, "invalid_session")
                 return _denied(401, "invalid_session")
         except Exception:
             return _denied(503, "authentication_unavailable")
@@ -82,8 +84,8 @@ class SessionMiddleware(BaseHTTPMiddleware):
             destination = path + (f"?{request.url.query}" if request.url.query else "")
             return RedirectResponse("/sign-in.html?" + urlencode({"redirect_url": destination}), status_code=303)
         if identity is None and protected:
+            security_events.record(request, "authentication_required")
             return _denied(401, "authentication_required")
-
         if identity is None:
             response = await call_next(request)
             if path.startswith("/api/v1/me"):
@@ -100,6 +102,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
                 except Exception:
                     return _denied(503, "authentication_unavailable")
                 if not authorized:
+                    security_events.record(request, "admin_required")
                     if dashboard_page:
                         return FileResponse(
                             Path(__file__).resolve().parents[2] / "FrontEnd" / "access-denied.html",
@@ -217,6 +220,7 @@ def optional_user_id(request: Request) -> str | None:
 def require_user_id(request: Request) -> str:
     user_id = optional_user_id(request)
     if not user_id:
+        security_events.record(request, "authentication_required")
         raise HTTPException(status_code=401, detail="Authentication is required")
     return user_id
 
@@ -224,4 +228,5 @@ def require_user_id(request: Request) -> str:
 def require_dashboard_access(request: Request) -> None:
     require_user_id(request)
     if not getattr(request.state, "dashboard_authorized", False):
+        security_events.record(request, "admin_required")
         raise HTTPException(status_code=403, detail="access_denied")

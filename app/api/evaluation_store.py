@@ -959,7 +959,8 @@ def _duration_expression(alias: str = "r", job_alias: str = "j") -> str:
     parts.append(
         f"""(SELECT (EXTRACT(EPOCH FROM (MAX(a.created_at) - MIN(a.created_at))) * 1000)::bigint
              FROM exam_audit_events a
-             WHERE a.exam_id = {alias}.exam_id
+             JOIN exams x ON x.id = a.exam_id
+             WHERE a.exam_id = {alias}.exam_id AND (a.job_id = x.job_id OR a.job_id IS NULL)
              HAVING COUNT(*) >= 2)"""
     )
     return "COALESCE(" + ", ".join(parts) + ")"
@@ -1228,7 +1229,7 @@ def _recent_run_rows(
                 ),
             },
             "cost_per_finalized_question_usd": (
-                round(cost / final_valid, 6) if cost is not None and final_valid else None
+                cost_per_finalized_question(cost, final_valid)
             ),
         })
     return rows
@@ -1312,6 +1313,145 @@ def load_eval_summary() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Overview analytics
 # ---------------------------------------------------------------------------
+def cost_per_finalized_question(cost, finalized) -> float | None:
+    """Divide the caller's recorded cost by its matching finalized population."""
+    return _safe_divide(cost, finalized, 6)
+
+
+def _dashboard_cost_groups(cursor, days, include_benchmarks) -> dict:
+    where, params = _llm_where(days, include_benchmarks)
+    cursor.execute(f"""
+        WITH events AS (
+            SELECT e.*, COALESCE(NULLIF(e.metadata->>'stage', ''), 'unknown') AS stage_key,
+                   e.provider || ' / ' || e.model AS model_key
+            {_llm_from()} {where}
+        )
+        SELECT stage_key, model_key, GROUPING(stage_key) AS model_group,
+               {_llm_aggregate_columns()}
+        FROM events e GROUP BY GROUPING SETS ((stage_key), (model_key))
+        ORDER BY calls DESC, stage_key, model_key
+    """, params)
+    groups = {"by_stage": [], "by_provider_model": []}
+    for row in cursor.fetchall():
+        model_group = row["model_group"]
+        dest = "by_provider_model" if model_group else "by_stage"
+        key = row["model_key"] if model_group else row["stage_key"]
+        groups[dest].append({**_llm_payload(row), "key": key})
+    return groups
+
+
+def dashboard_cost(*, days: int | None, include_benchmarks: bool) -> dict[str, Any]:
+    where, params = _run_filter(days, include_benchmarks)
+    with db.connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
+        llm = _llm_population(cursor, days, include_benchmarks)
+        jobs = _job_telemetry(cursor, days, include_benchmarks)
+        provider = _dashboard_cost_groups(cursor, days, include_benchmarks)
+        cursor.execute(f"SELECT MAX(r.created_at) AS latest FROM evaluation_runs r {where}", params)
+        latest = cursor.fetchone()["latest"]
+        cursor.execute("""
+            SELECT AVG(EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000) AS average,
+                   COUNT(*) AS samples
+            FROM jobs WHERE type = 'document_ingestion'
+              AND started_at IS NOT NULL AND finished_at IS NOT NULL
+              AND (%s::int IS NULL OR created_at >= CURRENT_TIMESTAMP - (%s * INTERVAL '1 day'))
+        """, (days, days))
+        ingestion = cursor.fetchone()
+    pop = llm["population"]
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "runs": {"latest_run_at": latest.isoformat() if latest else None},
+        "coverage": {"evaluation_records": pop["evaluation_records"], **pop,
+                     "runs_with_telemetry": pop["runs_with_calls"],
+                     "models_with_telemetry": pop["models_with_calls"]},
+        "jobs": jobs, "provider": provider,
+        "ingestion": {"avg_ms": _number(ingestion["average"]), "samples": ingestion["samples"]},
+        "cost_per_finalized_question_usd": cost_per_finalized_question(
+            llm["evaluated"]["estimated_cost_usd"], pop["final_valid_with_calls"]),
+        "llm": {**llm["all"], "scopes": {key: llm[key] for key in
+                ("evaluated", "other_generation", "other_jobs", "unattributed")},
+                "averages_per_generation_run": _averages(llm["evaluated"], pop["runs_with_calls"]),
+                "averages_per_model_exam": _averages(llm["evaluated"], pop["models_with_calls"])},
+    }
+
+
+def dashboard_overview(*, days: int | None, include_benchmarks: bool) -> dict[str, Any]:
+    where, params = _run_filter(days, include_benchmarks)
+    job_ref = _run_job_expression()
+    with db.connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(f"""
+            WITH runs AS (
+                SELECT r.created_at, r.created_at::date AS day, {job_ref} AS job_id,
+                       r.questions_requested, r.generated_first, r.validation_total_first,
+                       r.validation_passed_first, r.final_valid,
+                       COALESCE((to_jsonb(r)->'recovery_outcomes'->>'entered_recovery')::bigint, 0) AS entered,
+                       COALESCE((to_jsonb(r)->'recovery_outcomes'->>'recovered')::bigint, 0) AS recovered
+                FROM evaluation_runs r LEFT JOIN exams e ON e.id = r.exam_id {where}
+            ), usage AS (
+                SELECT job_id, SUM(estimated_cost_usd) AS cost
+                FROM llm_request_events WHERE job_id IN (SELECT job_id FROM runs)
+                GROUP BY job_id
+            )
+            SELECT day, COUNT(*) AS runs, MAX(created_at) AS latest, COUNT(runs.job_id) AS linked,
+                   SUM(questions_requested) AS requested, SUM(generated_first) AS generated,
+                   SUM(validation_total_first) AS validated, SUM(validation_passed_first) AS accepted,
+                   SUM(final_valid) AS finalized, SUM(entered) AS entered, SUM(recovered) AS recovered,
+                   COUNT(usage.job_id) AS cost_runs, SUM(usage.cost) AS cost
+            FROM runs LEFT JOIN usage USING (job_id)
+            GROUP BY GROUPING SETS ((day), ()) ORDER BY day NULLS LAST
+        """, params)
+        rows = cursor.fetchall()
+        totals = rows[-1]
+        daily = {row["day"]: row for row in rows[:-1]}
+        event_filter = ("AND l.created_at >= CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')" if days else "")
+        benchmark_filter = f"AND {_benchmark_column()} IS NULL" if not include_benchmarks else ""
+        cursor.execute(f"""
+            SELECT SUM(u.cost) AS cost, COALESCE(SUM(r.final_valid), 0) AS finalized
+            FROM evaluation_runs r JOIN exams ex ON ex.id = r.exam_id
+            JOIN (
+                SELECT l.job_id, SUM(l.estimated_cost_usd) AS cost
+                FROM llm_request_events l WHERE l.job_id IS NOT NULL {event_filter}
+                GROUP BY l.job_id
+            ) u ON u.job_id = ex.job_id
+            WHERE TRUE {benchmark_filter}
+        """, (days,) if days else ())
+        attrib = cursor.fetchone()
+        jobs = _job_telemetry(cursor, days, include_benchmarks, summary_only=True)
+        cursor.execute(f"""
+            SELECT r.exam_id, r.created_at, r.status, r.final_valid, r.questions_requested AS requested
+            FROM evaluation_runs r {where} ORDER BY r.created_at DESC, r.exam_id DESC LIMIT 5
+        """, params)
+        recent = [{**row, "status_key": row["status"], "status": status_label(row["status"]),
+                   "created_at": row["created_at"].isoformat()} for row in cursor.fetchall()]
+    today = datetime.now(timezone.utc).date()
+    end = today if days else max(daily, default=today)
+    start = max(min(daily, default=end), end - timedelta(days=(days - 1 if days else 365)))
+    trends = []
+    while start <= end:
+        row = daily.get(start) or {}
+        trends.append({
+            "day": start.isoformat(), "runs": row.get("runs", 0),
+            "runs_with_telemetry": row.get("cost_runs", 0),
+            "first_pass_rate": _safe_divide(row.get("accepted"), row.get("validated")),
+            "final_acceptance_rate": _safe_divide(row.get("finalized"), row.get("requested")),
+            "avg_cost_per_run": _safe_divide(row.get("cost"), row.get("cost_runs"), 6),
+        })
+        start += timedelta(days=1)
+    labels = (("Requested", "requested"), ("Initially generated", "generated"),
+              ("Validated", "validated"), ("First-pass accepted", "accepted"),
+              ("Entered recovery", "entered"), ("Recovered", "recovered"), ("Final accepted", "finalized"))
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "runs": {"generation_runs": totals["runs"], "job_linked_runs": totals["linked"],
+                 "latest_run_at": totals["latest"].isoformat() if totals["latest"] else None},
+        "jobs": jobs, "trends": trends, "recent_runs": recent,
+        "coverage": {"evaluated_cost_usd": _number(attrib["cost"]), "final_valid_with_calls": attrib["finalized"]},
+        "quality": {"requested": totals["requested"] or 0, "final_valid": totals["finalized"] or 0,
+                    "final_acceptance_rate": _safe_divide(totals["finalized"], totals["requested"]),
+                    "cost_per_finalized_question_usd": cost_per_finalized_question(attrib["cost"], attrib["finalized"])},
+        "pipeline": {"question_stages": [{"label": label, "value": totals[key] or 0} for label, key in labels]},
+    }
+
+
 def overview_summary(
     *, days: int | None = None, include_benchmarks: bool = False
 ) -> dict[str, Any]:
@@ -1465,13 +1605,9 @@ def overview_summary(
             "final_missing": overall["final_missing"],
             "final_non_valid": overall["final_missing_or_invalid"],
             "cost_per_finalized_question_usd": (
-                round(
-                    llm["evaluated"]["estimated_cost_usd"]
-                    / population["final_valid_with_calls"],
-                    6,
+                cost_per_finalized_question(
+                    llm["evaluated"]["estimated_cost_usd"], population["final_valid_with_calls"]
                 )
-                if llm["evaluated"]["estimated_cost_usd"] is not None
-                and population["final_valid_with_calls"] else None
             ),
         },
         "coverage": {
@@ -1617,7 +1753,7 @@ def _llm_run_coverage(
 
 
 def _job_telemetry(
-    cursor: Any, days: int | None, include_benchmarks: bool
+    cursor: Any, days: int | None, include_benchmarks: bool, *, summary_only: bool = False,
 ) -> dict[str, Any]:
     clauses = ["type = 'exam_generation'"]
     params: list[Any] = []
@@ -1637,6 +1773,12 @@ def _job_telemetry(
         str(_row_get(row, "status", 0)): int(_row_get(row, "count", 1))
         for row in cursor.fetchall()
     }
+    if summary_only:
+        completed = by_status.get("completed", 0)
+        finished = sum(by_status.get(status, 0) for status in ("completed", "failed", "cancelled"))
+        return {"completed": completed, "finished": finished, "failed": by_status.get("failed", 0),
+                "cancelled": by_status.get("cancelled", 0),
+                "success_rate": _safe_divide(completed, finished)}
     cursor.execute(
         f"""SELECT COALESCE(SUM(attempt_count), 0)::bigint AS attempts
             FROM jobs {where}""",
@@ -2090,7 +2232,7 @@ def _page_rows(
                 ),
             },
             "cost_per_finalized_question_usd": (
-                round(cost / final_valid, 6) if cost is not None and final_valid else None
+                cost_per_finalized_question(cost, final_valid)
             ),
         })
     return items
@@ -2170,7 +2312,7 @@ def exam_report(exam_id: str) -> dict[str, Any] | None:
             "duration_ms": int(duration_ms) if duration_ms is not None else None,
             "estimated_cost_usd": cost,
             "cost_per_finalized_question_usd": (
-                round(cost / final_valid, 6) if cost is not None and final_valid else None
+                cost_per_finalized_question(cost, final_valid)
             ),
         },
         "evaluation": {
@@ -2206,11 +2348,11 @@ def exam_report(exam_id: str) -> dict[str, Any] | None:
 
 def _audit_duration_ms(cursor: Any, exam_id: str) -> int | None:
     cursor.execute(
-        """SELECT (EXTRACT(EPOCH FROM (MAX(created_at) - MIN(created_at))) * 1000)
+        """SELECT (EXTRACT(EPOCH FROM (MAX(a.created_at) - MIN(a.created_at))) * 1000)
                       AS span_ms,
                   COUNT(*) AS samples
-           FROM exam_audit_events
-           WHERE exam_id = %s
+           FROM exam_audit_events a JOIN exams x ON x.id = a.exam_id
+           WHERE a.exam_id = %s AND (a.job_id = x.job_id OR a.job_id IS NULL)
            HAVING COUNT(*) >= 2""",
         (exam_id,),
     )
@@ -2307,9 +2449,10 @@ def _stage_timeline(
     derived from provider call durations, which run in parallel.
     """
     cursor.execute(
-        """SELECT id, stage, event_type, created_at
-           FROM exam_audit_events WHERE exam_id = %s
-           ORDER BY created_at, id""",
+        """SELECT a.id, a.stage, a.event_type, a.created_at
+           FROM exam_audit_events a JOIN exams x ON x.id = a.exam_id
+           WHERE a.exam_id = %s AND (a.job_id = x.job_id OR a.job_id IS NULL)
+           ORDER BY a.created_at, a.id""",
         (exam_id,),
     )
     events = cursor.fetchall()
@@ -2354,7 +2497,7 @@ def _stage_timeline(
 # Pipeline analytics
 # ---------------------------------------------------------------------------
 def pipeline_analytics(
-    *, days: int | None = None, include_benchmarks: bool = False
+    *, days: int | None = None, include_benchmarks: bool = False, include_provider: bool = True,
 ) -> dict[str, Any]:
     where, params = _run_filter(days, include_benchmarks)
     with db.connection() as conn:
@@ -2431,62 +2574,57 @@ def pipeline_analytics(
                 key: add_derived_rates(value)
                 for key, value in sorted(question_types.items())
             }
-            terminal_status = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'terminal_status'", where, params
+            paths = {
+                "terminal_status": "terminal_status", "failure_stages": "slot_failure_stages",
+                "failure_codes": "slot_failure_codes", "attempt_outcomes": "attempt_outcomes",
+                "attempt_strategies": "attempt_strategies", "attempt_strategy_details": "attempt_strategy_details",
+                "attempt_actions": "attempt_actions", "attempt_failure_codes": "attempt_failure_codes",
+            }
+            # These keys are fixed internal schema names, never request input.
+            values = ", ".join(
+                f"('{key}', to_jsonb(r)->'recovery_outcomes'->'{path}')"
+                for key, path in paths.items()
             )
-            failure_stages = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'slot_failure_stages'", where, params
-            )
-            failure_codes = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'slot_failure_codes'", where, params
-            )
-            attempt_outcomes = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'attempt_outcomes'", where, params
-            )
-            attempt_strategies = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'attempt_strategies'", where, params
-            )
-            attempt_strategy_details = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'attempt_strategy_details'", where, params
-            )
+            cursor.execute(f"""
+                SELECT maps.name, entry.key, SUM(entry.value::bigint) AS count
+                FROM evaluation_runs r CROSS JOIN LATERAL (VALUES {values}) maps(name, value)
+                CROSS JOIN LATERAL jsonb_each_text(COALESCE(maps.value, '{{}}'::jsonb)) entry
+                {where}
+                GROUP BY maps.name, entry.key ORDER BY count DESC, entry.key
+            """, params)
+            maps = {key: {} for key in paths}
+            for row in cursor.fetchall():
+                maps[row["name"]][row["key"]] = int(row["count"])
             attempt_strategy_outcomes = _fetch_jsonb_nested_totals(
-                cursor, "->'recovery_outcomes'->'attempt_strategy_outcomes'", where, params
+                cursor, "->'recovery_outcomes'->'attempt_strategy_outcomes'", where, params,
             )
             attempt_strategy_detail_outcomes = _fetch_jsonb_nested_totals(
-                cursor,
-                "->'recovery_outcomes'->'attempt_strategy_detail_outcomes'",
-                where,
-                params,
+                cursor, "->'recovery_outcomes'->'attempt_strategy_detail_outcomes'", where, params,
             )
-            attempt_actions = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'attempt_actions'", where, params
-            )
-            attempt_failure_codes = _fetch_jsonb_map_totals(
-                cursor, "->'recovery_outcomes'->'attempt_failure_codes'", where, params
-            )
-
-            llm_where, llm_params = _llm_where(days, include_benchmarks)
-            llm_totals = _llm_totals(cursor, llm_where, llm_params)
-            llm_by_stage = _llm_groups(
-                cursor,
-                "COALESCE(NULLIF(e.metadata->>'stage', ''), 'unknown')",
-                llm_where,
-                llm_params,
-            )
-            for group in llm_by_stage:
-                group["stage"] = normalize_stage(group["key"])
-            llm_by_agent = _llm_groups(
-                cursor,
-                "COALESCE(e.agent_role, e.operation, 'unknown')",
-                llm_where,
-                llm_params,
-            )
-            llm_by_provider_model = _llm_groups(
-                cursor,
-                "e.provider || ' / ' || e.model",
-                llm_where,
-                llm_params,
-            )
+            llm_totals, llm_by_stage, llm_by_agent, llm_by_provider_model = {}, [], [], []
+            if include_provider:
+                llm_where, llm_params = _llm_where(days, include_benchmarks)
+                llm_totals = _llm_totals(cursor, llm_where, llm_params)
+                llm_by_stage = _llm_groups(
+                    cursor,
+                    "COALESCE(NULLIF(e.metadata->>'stage', ''), 'unknown')",
+                    llm_where,
+                    llm_params,
+                )
+                for group in llm_by_stage:
+                    group["stage"] = normalize_stage(group["key"])
+                llm_by_agent = _llm_groups(
+                    cursor,
+                    "COALESCE(e.agent_role, e.operation, 'unknown')",
+                    llm_where,
+                    llm_params,
+                )
+                llm_by_provider_model = _llm_groups(
+                    cursor,
+                    "e.provider || ' / ' || e.model",
+                    llm_where,
+                    llm_params,
+                )
 
     slots = int(coverage.get("slots") or 0)
     entered = int(coverage.get("entered") or 0)
@@ -2508,6 +2646,16 @@ def pipeline_analytics(
             "cache_runs": cache_runs,
         },
         "question_types": question_types,
+        "quality_summary": {
+            "finalized": int(coverage.get("final_valid") or 0),
+            "requested": int(coverage.get("requested_questions") or 0),
+            "invalid": int(coverage.get("final_invalid") or 0),
+            "missing": int(coverage.get("final_missing") or 0),
+            "unvalidated": int(coverage.get("final_unvalidated") or 0),
+            "final_acceptance_rate": _safe_divide(
+                coverage.get("final_valid"), coverage.get("requested_questions")
+            ),
+        },
         "validation": {
             "validated_questions": int(coverage.get("validation_total_first") or 0),
             "passed_questions": int(coverage.get("validation_passed_first") or 0),
@@ -2529,13 +2677,13 @@ def pipeline_analytics(
             "attempts": attempts,
             "accepted": accepted,
             "success_rate": _safe_divide(accepted, attempts),
-            "outcomes": attempt_outcomes,
-            "strategies": attempt_strategies,
-            "strategy_details": attempt_strategy_details,
+            "outcomes": maps["attempt_outcomes"],
+            "strategies": maps["attempt_strategies"],
+            "strategy_details": maps["attempt_strategy_details"],
             "strategy_outcomes": attempt_strategy_outcomes,
             "strategy_detail_outcomes": attempt_strategy_detail_outcomes,
-            "actions": attempt_actions,
-            "failure_codes": attempt_failure_codes,
+            "actions": maps["attempt_actions"],
+            "failure_codes": maps["attempt_failure_codes"],
         },
         "recovery": {
             "slots": slots,
@@ -2543,9 +2691,9 @@ def pipeline_analytics(
             "recovered": recovered,
             "unresolved": int(coverage.get("unresolved") or 0),
             "success_rate": _safe_divide(recovered, entered),
-            "terminal_status": terminal_status,
-            "failure_stages": failure_stages,
-            "failure_codes": failure_codes,
+            "terminal_status": maps["terminal_status"],
+            "failure_stages": maps["failure_stages"],
+            "failure_codes": maps["failure_codes"],
         },
         "duplicates": {
             "repair_rounds": int(coverage.get("duplicate_rounds") or 0),

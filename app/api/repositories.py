@@ -1294,7 +1294,7 @@ def retry_job(
                           updated_at = CURRENT_TIMESTAMP
                    WHERE id = %s AND status = 'running' AND claim_generation = %s
                    RETURNING id""",
-                (error_code, str(error_message)[:1000], job_id, claim_generation),
+                (error_code, safe_message, job_id, claim_generation),
             )
             if cursor.fetchone() is None:
                 raise StaleJobExecution(f"Job {job_id} is no longer owned by this execution")
@@ -1310,7 +1310,7 @@ def retry_job(
                 (
                     _jsonb({
                         "error_code": error_code,
-                        "error_message": str(error_message)[:1000],
+                        "error_message": safe_message,
                     }),
                     job_id,
                 ),
@@ -1813,6 +1813,10 @@ def record_llm_request_event(
     from app.logging_conf import current_llm_attribution
     attribution = current_llm_attribution()
     event_metadata = {**attribution, **(metadata or {})}
+    if not config.SENSITIVE_DIAGNOSTICS:
+        event_metadata.pop("raw_response_excerpt", None)
+        event_metadata.pop("raw_response_sha256", None)
+        sanitized_error_message = None
     if not event_metadata.get("stage"):
         label = str(agent_role or operation or "").lower()
         event_metadata["stage"] = (

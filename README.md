@@ -90,9 +90,9 @@ Saved assessments retain their accepted questions, answer keys, and source refer
 
 ## Account isolation and operations
 
-Clerk establishes identity. The backend enforces account ownership for documents, jobs, and exams, and separately authorizes access to the evaluation dashboard. Account-owned documents remain available across sessions. Cleanup targets temporary and abandoned artifacts while preserving retained documents and the references used by saved exams.
+Clerk establishes identity. The backend enforces account ownership for documents, jobs, and exams, and separately authorizes access to the Admin Dashboard. Account-owned documents remain available across sessions. Cleanup targets temporary and abandoned artifacts while preserving retained documents and the references used by saved exams.
 
-The evaluation dashboard records job outcomes, slot-level validation and recovery, provider calls, tokens, and cost estimates. Alembic manages database migrations. GitHub Actions runs offline tests, migration and deployment smoke checks, and security scans. The current deployment target is a local Docker stack. Azure hosting remains planned and releases are manual.
+The Admin Dashboard records job outcomes, slot-level validation and recovery, provider calls, tokens, and cost estimates. Alembic manages database migrations. GitHub Actions runs offline tests, migration and deployment smoke checks, and security scans. The current deployment target is a local Docker stack. Azure hosting remains planned and releases are manual.
 
 ## Measured results
 

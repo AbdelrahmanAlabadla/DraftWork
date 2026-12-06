@@ -158,6 +158,11 @@ def expire_privacy_artifacts() -> dict[str, int]:
     stats = {}
     with db.connection() as conn, conn.cursor() as cursor:
         cursor.execute(
+            "DELETE FROM security_events WHERE occurred_at < now() - (%s * interval '1 day')",
+            (config.SECURITY_EVENT_RETENTION_DAYS,),
+        )
+        stats["security_events"] = cursor.rowcount
+        cursor.execute(
             """UPDATE llm_request_events SET
                    metadata = metadata - 'raw_response_excerpt' - 'raw_response_sha256',
                    sanitized_error_message = NULL

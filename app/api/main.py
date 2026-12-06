@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 import re
@@ -23,6 +24,7 @@ from app.api.evaluation_routes import router as evaluation_router
 from app.api.job_routes import router as job_router
 from app.api.routes import router
 from app.api.rate_limit import RateLimitMiddleware
+from app.api.security_events import flush_periodically
 from app.api.security_headers import SecurityHeadersMiddleware
 from app.api.session_middleware import SessionMiddleware
 from app.logging_conf import configure_logging, get_logger, set_request_id
@@ -40,9 +42,13 @@ async def lifespan(_app: FastAPI):
     # The API delegates long-running processing to Celery workers.
     config.validate_runtime_config()
     db.open_pool(wait=True)
+    stop_security_flush = asyncio.Event()
+    security_flush = asyncio.create_task(flush_periodically(stop_security_flush))
     try:
         yield
     finally:
+        stop_security_flush.set()
+        await security_flush
         await html_pdf_renderer.close()
         db.close_pool()
 

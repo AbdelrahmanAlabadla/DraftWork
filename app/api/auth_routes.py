@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict
 from typing import Literal
 
 from app import config, db
-from app.api import repositories
+from app.api import repositories, security_events
 from app.api.data_lifecycle import ErasureConflict, request_erasure
 from app.api.account_legal import account_status, record_confirmation
 from app.api.session_middleware import require_session_id, require_user_id
@@ -81,6 +81,7 @@ def reset_work_session(request: Request) -> Response:
         request.headers.getlist("origin") != [expected_origin]
         or request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"])
     ):
+        security_events.record(request, "origin_rejected")
         return Response(status_code=403, headers={"Cache-Control": "no-store"})
 
     token = request.cookies.get(config.SESSION_COOKIE_NAME)

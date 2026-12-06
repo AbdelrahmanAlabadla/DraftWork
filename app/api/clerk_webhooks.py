@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from app import config, db
+from app.api import security_events
 from app.api.data_lifecycle import record_clerk_erasure
 
 router = APIRouter()
@@ -55,6 +56,7 @@ async def clerk_webhook(request: Request) -> Response:
             raise HTTPException(413)
         payload.extend(chunk)
     if not _verified(bytes(payload), request, secret):
+        security_events.record(request, "webhook_signature_invalid")
         raise HTTPException(400, "Invalid webhook signature")
     try:
         event = json.loads(payload)

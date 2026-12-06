@@ -30,6 +30,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import config
+from app.api import security_events
 from app.logging_conf import get_logger
 from app.metrics import increment
 
@@ -433,5 +434,7 @@ class RateLimitMiddleware:
                   reason="unavailable" if decision.unavailable else "limit")
         endpoint = _rate_limit_endpoint(path)
         request.state.rate_limit_endpoint = endpoint
+        if not decision.unavailable:
+            security_events.record(request, "api_rate_limited")
         _log_rejection(request, self.key_scope, decision, endpoint)
         await _blocked_response(decision)(scope, receive, send)

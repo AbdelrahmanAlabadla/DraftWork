@@ -1,11 +1,31 @@
 /** Shared shell and presentational components for the evaluation pages. */
 import { dateTime, escapeHtml, num, pct } from "./utils.js";
 
+class DashboardMarkup {
+  constructor(value) { this.value = value; }
+  toString() { return this.value; }
+}
+
+function renderTextOrMarkup(value) {
+  return value instanceof DashboardMarkup ? String(value) : escapeHtml(value);
+}
+
+// Keep markup in static templates and escape interpolated text by default.
+export function markup(parts, ...values) {
+  return new DashboardMarkup(parts.reduce((result, part, i) =>
+    result + part + (i < values.length ? renderTextOrMarkup(values[i]) : ""), ""));
+}
+
+const TONES = new Set(["ok", "bad", "warn", "accent", "neutral", "info", "muted"]);
+const safeTone = (tone) => TONES.has(tone) ? tone : "";
+
 const PAGES = [
   { id: "overview", href: "overview.html", label: "Overview" },
-  { id: "reports", href: "reports.html", label: "Exam Reports" },
-  { id: "pipeline", href: "pipeline.html", label: "Pipeline Analytics" },
+  { id: "pipeline", href: "pipeline.html", label: "Quality" },
+  { id: "cost", href: "cost.html", label: "Cost &amp; Usage" },
+  { id: "reports", href: "reports.html", label: "Reports" },
   { id: "benchmarks", href: "benchmarks.html", label: "Benchmarks" },
+  { id: "security", href: "security.html", label: "Security" },
 ];
 
 export function mountHeader(active, { onRefresh } = {}) {
@@ -14,8 +34,8 @@ export function mountHeader(active, { onRefresh } = {}) {
   host.className = "dash-header";
   host.innerHTML = `
     <div class="dash-header-inner">
-      <a class="brand" href="overview.html">Smart<span>Exam</span> AI <small>Evaluation</small></a>
-      <nav class="dash-nav" aria-label="Evaluation pages">
+      <a class="brand" href="overview.html">DraftWork <small>Admin</small></a>
+      <nav class="dash-nav" aria-label="Admin Dashboard pages">
         ${PAGES.map((page) => `
           <a href="${page.href}" ${page.id === active ? 'aria-current="page"' : ""}>${page.label}</a>
         `).join("")}
@@ -49,10 +69,10 @@ export function setFreshness({ latestRunAt, fetchedAt = null, loading = false } 
 
 export function kpi({ label, value, detail = "", tone = "", hint = "" }) {
   return `
-    <article class="kpi ${tone}">
+    <article class="kpi ${safeTone(tone)}">
       <div class="kpi-label">${escapeHtml(label)}${hint ? tip(hint) : ""}</div>
       <div class="kpi-value">${escapeHtml(value)}</div>
-      ${detail ? `<div class="kpi-detail">${detail}</div>` : ""}
+      ${detail ? `<div class="kpi-detail">${escapeHtml(detail)}</div>` : ""}
     </article>`;
 }
 
@@ -61,7 +81,7 @@ export function stat({ label, value, detail = "", hint = "" }) {
     <div class="stat">
       <div class="stat-label">${escapeHtml(label)}${hint ? tip(hint) : ""}</div>
       <div class="stat-value">${escapeHtml(value)}</div>
-      ${detail ? `<div class="stat-detail">${detail}</div>` : ""}
+      ${detail ? `<div class="stat-detail">${escapeHtml(detail)}</div>` : ""}
     </div>`;
 }
 
@@ -69,13 +89,13 @@ export function tip(text) {
   return `<span class="tip" tabindex="0" role="note" data-tip="${escapeHtml(text)}" aria-label="${escapeHtml(text)}">?</span>`;
 }
 
-export function panel({ title, subtitle = "", body, actions = "", className = "" }) {
+export function panel({ title, subtitle = "", body, actions = "" }) {
   return `
-    <section class="card panel ${className}">
+    <section class="card panel">
       <div class="panel-head">
         <div>
           <h3>${escapeHtml(title)}</h3>
-          ${subtitle ? `<p>${subtitle}</p>` : ""}
+          ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ""}
         </div>
         ${actions ? `<div class="panel-actions">${actions}</div>` : ""}
       </div>
@@ -89,7 +109,7 @@ export function section(title, subtitle, body, actions = "") {
       <div class="section-head">
         <div>
           <h2>${escapeHtml(title)}</h2>
-          ${subtitle ? `<p>${subtitle}</p>` : ""}
+          ${subtitle ? `<p>${escapeHtml(subtitle)}</p>` : ""}
         </div>
         ${actions ? `<div class="panel-actions">${actions}</div>` : ""}
       </div>
@@ -98,7 +118,7 @@ export function section(title, subtitle, body, actions = "") {
 }
 
 export function badge(label, tone = "") {
-  return `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
+  return markup`<span class="badge ${safeTone(tone)}">${label}</span>`;
 }
 
 export function bars(entries, { tone = "", format = num, empty = "No recorded data", max: maxOverride = null } = {}) {
@@ -111,7 +131,7 @@ export function bars(entries, { tone = "", format = num, empty = "No recorded da
     return `
       <div class="bar-row">
         <span class="bar-label" title="${escapeHtml(entry.label)}">${escapeHtml(entry.label)}</span>
-        <span class="bar-track"><span class="bar-fill ${entry.tone || tone}" style="width:${width}%"></span></span>
+        <span class="bar-track"><span class="bar-fill ${safeTone(entry.tone) || safeTone(tone)}" style="width:${width}%"></span></span>
         <span class="bar-value">${escapeHtml(format(value))}</span>
       </div>`;
   }).join("")}</div>`;
@@ -123,14 +143,9 @@ export function table(headers, rows, { empty = "No data recorded", minWidth = ""
   }
   return `
     <div class="table-wrap">
-      <table class="data-table" ${minWidth ? `style="min-width:${minWidth}"` : ""}>
-        <thead><tr>${headers.map((header) => {
-          if (typeof header === "object") {
-            return `<th class="${header.className || ""}">${escapeHtml(header.label)}</th>`;
-          }
-          return `<th>${escapeHtml(header)}</th>`;
-        }).join("")}</tr></thead>
-        <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody>
+      <table class="data-table" ${typeof minWidth === "string" && /^\d+px$/.test(minWidth) ? `style="min-width:${minWidth}"` : ""}>
+        <thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${renderTextOrMarkup(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
       </table>
     </div>`;
 }
@@ -146,7 +161,7 @@ export function loadingState(message = "Loading telemetry…") {
 export function errorState(message, { hint = "" } = {}) {
   return `
     <div class="state error">
-      <strong>Could not load evaluation data</strong>
+      <strong>Could not load admin data</strong>
       ${escapeHtml(message)}
       ${hint ? `<div class="small mt8">${escapeHtml(hint)}</div>` : ""}
     </div>`;
@@ -155,14 +170,14 @@ export function errorState(message, { hint = "" } = {}) {
 export function authState() {
   return `
     <div class="state">
-      <strong>Sign in to view evaluation analytics</strong>
+      <strong>Sign in to open the Admin Dashboard</strong>
       Detailed pipeline, exam and benchmark reports are protected.
       <div class="mt12"><a class="btn primary" href="/sign-in.html">Sign in</a></div>
     </div>`;
 }
 
 export function notice(text, tone = "") {
-  return `<div class="notice ${tone}">${text}</div>`;
+  return `<div class="notice ${safeTone(tone)}">${renderTextOrMarkup(text)}</div>`;
 }
 
 export function missingChip(label = "Not recorded") {
@@ -201,7 +216,7 @@ export function bindPagination(host, { limit, offset, total, onPage }) {
 
 export function meter(value, tone = "ok") {
   const width = Math.max(0, Math.min(100, Number(value || 0) * 100));
-  return `<div class="progress"><span class="bar-fill ${tone}" style="width:${width}%"></span></div>`;
+  return `<div class="progress"><span class="bar-fill ${safeTone(tone)}" style="width:${width}%"></span></div>`;
 }
 
 export function percentCell(value) {

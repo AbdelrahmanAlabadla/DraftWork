@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -205,7 +206,6 @@ def test_benchmark_records_are_linked_and_isolated():
             benchmark_id,
             session_id=owner_session,
             user_id=str(uuid.uuid4()),
-            advance=False,
         )
         assert payload is not None
         assert payload["summary"]["runs"]["completed"] == 1
@@ -232,6 +232,66 @@ def test_benchmark_records_are_linked_and_isolated():
             )
             conn.commit()
         _clear(exam_id)
+
+
+def test_benchmark_advance_checks_owner_and_concurrent_polls_dispatch_once(monkeypatch):
+    benchmark_id, owner_session, owner_user, job_id = [str(uuid.uuid4()) for _ in range(4)]
+    dispatched = []
+    account_busy = True
+
+    def create_job(**_kwargs):
+        if account_busy:
+            raise benchmarks.repositories.JobLimitExceeded("Account already has a generation job")
+        return {"id": job_id, "exam_id": "synthetic-benchmark-exam"}
+
+    monkeypatch.setattr(benchmarks.repositories, "create_generation_job", create_job)
+    monkeypatch.setattr(benchmarks.repositories, "get_job", lambda _: {"status": "running"})
+    monkeypatch.setattr(benchmarks.repositories, "mark_job_dispatched", lambda _: None)
+    monkeypatch.setattr(benchmarks.job_service, "enqueue_generation", dispatched.append)
+    with db.connection() as conn:
+        conn.execute(
+            """INSERT INTO evaluation_benchmarks
+                   (id, status, config, owner_session_id, owner_user_id)
+               VALUES (%s, 'queued', %s, %s, %s)""",
+            (benchmark_id, Jsonb({"document_id": "synthetic", "tasks": {"mcq": 1}}),
+             owner_session, owner_user),
+        )
+        conn.commit()
+    try:
+        assert benchmarks.advance_benchmark(
+            benchmark_id, session_id=owner_session, user_id=str(uuid.uuid4()),
+        ) is None
+        assert benchmarks.advance_benchmark(
+            benchmark_id, session_id=owner_session, user_id=owner_user,
+        ) is not None
+        detail = benchmarks.get_benchmark(
+            benchmark_id, session_id=owner_session, user_id=owner_user,
+        )
+        assert detail["status"] == "queued"
+        assert detail["runs"] == []
+        assert not dispatched
+
+        account_busy = False
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            polls = [
+                pool.submit(
+                    benchmarks.advance_benchmark, benchmark_id,
+                    session_id=owner_session, user_id=owner_user,
+                )
+                for _ in range(2)
+            ]
+            assert all(poll.result(timeout=10) is not None for poll in polls)
+
+        detail = benchmarks.get_benchmark(
+            benchmark_id, session_id=owner_session, user_id=owner_user,
+        )
+        assert detail["status"] == "running"
+        assert len(detail["runs"]) == 1
+        assert dispatched == [job_id]
+    finally:
+        with db.connection() as conn:
+            conn.execute("DELETE FROM evaluation_benchmarks WHERE id = %s", (benchmark_id,))
+            conn.commit()
 
 
 def test_overview_and_pipeline_analytics_execute_against_live_schema():
