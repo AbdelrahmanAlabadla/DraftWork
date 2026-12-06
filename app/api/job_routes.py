@@ -1,19 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import base64
 import binascii
 import json
 import tempfile
+import threading
 import uuid
+from contextvars import copy_context
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 
 from app import config, db
+from app.errors import AppError, ErrorCode
 from app.api import repositories
+from app.api.data_lifecycle import ErasureConflict, request_erasure
 from app.api.routes import GenerateRequest
 from app.api.export_routes import (
     DocumentExportRequest,
@@ -26,12 +31,25 @@ from app.api.session_middleware import optional_user_id, require_session_id, req
 from app.file_storage import get_file_storage
 from app.file_validation import InvalidPdfError, validate_pdf
 from app.jobs import service as job_service
+from app.logging_conf import get_logger
+from app.privacy import public_processing_metadata, redact_paths
 from app.offline.structure_store import build_structure_payload
 from app.exports.docx_exporter import render_answers_docx, render_exam_docx
 from app.exports.document_ir import build_document_ir
 
 
 router = APIRouter(prefix="/api/v1", tags=["jobs"])
+logger = get_logger("JOBS")
+_docx_slots = threading.BoundedSemaphore(config.DOCX_EXPORT_CONCURRENCY)
+_upload_slots = threading.BoundedSemaphore(2)
+
+
+def _log_export_failure(kind: str, exam_id: str, exc: BaseException) -> None:
+    """Record an export failure without leaking exam content into logs."""
+    logger.warning(
+        "Export unavailable | kind=%s | exam_id=%s | error=%s",
+        kind, exam_id, type(exc).__name__,
+    )
 
 
 def _document_for_actor(document_id: str, session_id: str, user_id: str | None):
@@ -226,6 +244,7 @@ def _generation_payload(body: GenerateRequest) -> dict[str, Any]:
 
 @router.post("/documents", status_code=status.HTTP_202_ACCEPTED)
 async def create_document(
+    request: Request,
     file: UploadFile = File(...),
     session_id: str = Depends(require_session_id),
     user_id: str = Depends(require_user_id),
@@ -236,6 +255,40 @@ async def create_document(
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
+    if not _upload_slots.acquire(blocking=False):
+        raise HTTPException(503, detail="PDF upload capacity is temporarily unavailable",
+                            headers={"Retry-After": "5"})
+
+    def process_upload():
+        try:
+            return _accept_document(
+                file, filename, session_id, user_id, idempotency_key,
+                unlimited_admission=getattr(request.state, "unlimited_job_admission", False),
+            )
+        finally:
+            _upload_slots.release()
+
+    try:
+        work = asyncio.get_running_loop().run_in_executor(None, copy_context().run, process_upload)
+    except BaseException:
+        _upload_slots.release()
+        raise
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        # The request owns the spooled upload. Let the bounded worker finish
+        # before FastAPI closes it or disposes of the request.
+        try:
+            await asyncio.shield(work)
+        except Exception:
+            pass
+        raise
+
+
+def _accept_document(
+    file: UploadFile, filename: str, session_id: str, user_id: str,
+    idempotency_key: str | None, *, unlimited_admission: bool = False,
+) -> dict[str, Any]:
     document_id = str(uuid.uuid4())
     storage_key = f"sessions/{session_id}/documents/{document_id}/source.pdf"
     digest = hashlib.sha256()
@@ -247,7 +300,7 @@ async def create_document(
         temporary = Path(directory) / "source.pdf"
         with temporary.open("wb") as destination:
             while True:
-                chunk = await file.read(1024 * 1024)
+                chunk = file.file.read(1024 * 1024)
                 if not chunk:
                     break
                 size += len(chunk)
@@ -262,7 +315,11 @@ async def create_document(
             validate_pdf(temporary, max_pages=config.PUBLIC_MAX_PDF_PAGES)
         except InvalidPdfError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        storage.put_file(storage_key, temporary)
+        try:
+            storage.put_file(storage_key, temporary)
+        except Exception as exc:
+            storage.delete(storage_key)
+            raise HTTPException(503, detail="PDF storage is temporarily unavailable") from exc
 
     try:
         if idempotency_key:
@@ -276,6 +333,7 @@ async def create_document(
                 source_storage_key=storage_key,
                 document_id=document_id,
                 idempotency_key=idempotency_key,
+                unlimited_admission=unlimited_admission,
                 request_hash=_request_hash(
                     {"filename": filename, "size": size, "sha256": digest.hexdigest()}
                 ),
@@ -290,13 +348,17 @@ async def create_document(
                 sha256=digest.hexdigest(),
                 source_storage_key=storage_key,
                 document_id=document_id,
+                unlimited_admission=unlimited_admission,
             )
-            reused = False
+            reused = bool(job.pop("_document_reused", False))
         if reused:
             storage.delete(storage_key)
         else:
             job_service.enqueue_ingestion(str(job["id"]))
             repositories.mark_job_dispatched(str(job["id"]))
+    except repositories.IngestionQuotaExceeded as exc:
+        storage.delete(storage_key)
+        raise AppError(ErrorCode.INGESTION_DAILY_LIMIT, str(exc), status_code=429) from exc
     except repositories.JobLimitExceeded as exc:
         storage.delete(storage_key)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -315,7 +377,7 @@ async def create_document(
         "document_id": str(document["id"]),
         "job_id": str(job["id"]),
         "status": str(job.get("status") or "queued"),
-        "idempotency_replayed": reused,
+        "idempotency_replayed": bool(idempotency_key and reused),
         "message": f"File '{filename}' was accepted for processing.",
     }
 
@@ -325,7 +387,7 @@ def list_documents(
     session_id: str = Depends(require_session_id),
     user_id: str | None = Depends(optional_user_id),
 ) -> dict[str, Any]:
-    return {"documents": repositories.list_documents_for_session(session_id, user_id)}
+    return {"documents": public_processing_metadata(repositories.list_documents_for_session(session_id, user_id))}
 
 
 @router.get("/documents/{document_id}")
@@ -346,10 +408,10 @@ def get_document(
         "document_id": str(document["id"]),
         "status": document["status"],
         "filename": document["original_filename"],
-        "stats": document.get("stats") or {},
+        "stats": public_processing_metadata(document.get("stats") or {}),
         "structure": structure,
         "error": (
-            {"code": document.get("error_code"), "message": document.get("error_message")}
+            {"code": document.get("error_code"), "message": redact_paths(document.get("error_message") or "")}
             if document.get("error_code") else None
         ),
     }
@@ -362,6 +424,7 @@ def get_document(
 def create_exam_job(
     document_id: uuid.UUID,
     body: GenerateRequest,
+    request: Request,
     session_id: str = Depends(require_session_id),
     user_id: str = Depends(require_user_id),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -378,6 +441,7 @@ def create_exam_job(
             document_id=str(document_id),
             request_data=payload,
             public=True,
+            unlimited_admission=getattr(request.state, "unlimited_job_admission", False),
             user_id=user_id,
             idempotency_key=idempotency_key,
             request_hash=_request_hash({"document_id": str(document_id), **payload}) if idempotency_key else None,
@@ -388,6 +452,8 @@ def create_exam_job(
         raise HTTPException(status_code=409, detail=str(exc))
     except repositories.JobLimitExceeded as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except repositories.GenerationRetryAllowanceExceeded as exc:
+        raise AppError(ErrorCode.GENERATION_RETRY_DAILY_LIMIT, str(exc), status_code=429) from exc
     except repositories.GenerationQuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except repositories.GenerationRateLimitExceeded as exc:
@@ -436,12 +502,12 @@ def get_job(
         "document_id": str(job["document_id"]) if job.get("document_id") else None,
         "type": job["type"],
         "status": job["status"],
-        "stage": job["stage"],
+        "stage": "queued" if job["stage"] == "reusing_processed_document" else job["stage"],
         "progress": job["progress"],
-        "pipeline_events": pipeline_events,
-        "result": job.get("result_data") or None,
+        "pipeline_events": public_processing_metadata(pipeline_events),
+        "result": public_processing_metadata(job.get("result_data")) or None,
         "error": (
-            {"code": job.get("error_code"), "message": job.get("error_message")}
+            {"code": job.get("error_code"), "message": redact_paths(job.get("error_message") or "")}
             if job.get("error_code") else None
         ),
         "created_at": job["created_at"],
@@ -481,6 +547,28 @@ def cancel_job(
     }
 
 
+@router.delete("/documents/{document_id}", status_code=202)
+def erase_document(document_id: uuid.UUID, user_id: str = Depends(require_user_id)) -> dict[str, str]:
+    try:
+        request_erasure(user_id, "document", str(document_id))
+    except ErasureConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except repositories.ResourceNotFound as exc:
+        raise _http_not_found(exc)
+    return {"status": "deletion_accepted"}
+
+
+@router.delete("/exams/{exam_id}", status_code=202)
+def erase_exam(exam_id: str, user_id: str = Depends(require_user_id)) -> dict[str, str]:
+    try:
+        request_erasure(user_id, "exam", exam_id)
+    except ErasureConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except repositories.ResourceNotFound as exc:
+        raise _http_not_found(exc)
+    return {"status": "deletion_accepted"}
+
+
 @router.get("/exams/{exam_id}")
 def get_exam(
     exam_id: str,
@@ -491,7 +579,11 @@ def get_exam(
         record = _exam_for_actor(exam_id, session_id, user_id)
     except repositories.ResourceNotFound as exc:
         raise _http_not_found(exc)
-    return record
+    return {
+        **record,
+        **{key: public_processing_metadata(record[key])
+           for key in ("metadata", "evaluation", "warnings") if key in record},
+    }
 
 
 @router.get("/exams/{exam_id}/audit-events")
@@ -515,7 +607,7 @@ def get_exam_audit_events(
         event for event in events
         if str(event.get("event_type") or "") in public_event_types
     ]
-    return {"exam_id": exam_id, "events": events}
+    return {"exam_id": exam_id, "events": public_processing_metadata(events)}
 
 
 @router.get("/exams/{exam_id}/usage")
@@ -569,12 +661,20 @@ async def export_pdf(
 ) -> StreamingResponse:
     record = _owned_exam(exam_id, session_id, user_id)
     selected = _selected_models(record, body)
-    archive = await _pdf_document_archive(record, selected)
+    try:
+        archive = await _pdf_document_archive(record, selected)
+    except Exception as exc:
+        _log_export_failure("pdf", exam_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Export is temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     return _zip_response(archive)
 
 
 @router.post("/exams/{exam_id}/export/docx")
-def export_docx(
+async def export_docx(
     exam_id: str,
     body: DocumentExportRequest | None = None,
     session_id: str = Depends(require_session_id),
@@ -582,5 +682,34 @@ def export_docx(
 ) -> StreamingResponse:
     record = _owned_exam(exam_id, session_id, user_id)
     selected = _selected_models(record, body)
-    archive = _document_archive(record, selected, "docx", render_exam_docx, render_answers_docx)
+    if not _docx_slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail="Export is temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        )
+
+    def build_archive():
+        try:
+            return _document_archive(record, selected, "docx", render_exam_docx, render_answers_docx)
+        finally:
+            _docx_slots.release()
+
+    try:
+        try:
+            export = asyncio.get_running_loop().run_in_executor(None, build_archive)
+        except BaseException:
+            _docx_slots.release()
+            raise
+        archive = await asyncio.wait_for(
+            asyncio.shield(export),
+            timeout=float(config.DOCX_EXPORT_TOTAL_TIMEOUT_SECONDS),
+        )
+    except Exception as exc:
+        _log_export_failure("docx", exam_id, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="Export is temporarily unavailable. Try again shortly.",
+            headers={"Retry-After": "30"},
+        ) from exc
     return _zip_response(archive)

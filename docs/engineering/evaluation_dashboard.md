@@ -1,6 +1,6 @@
-# Evaluation Dashboard
+# Admin Dashboard
 
-The evaluation dashboard measures DraftWork's multi-agent exam pipeline. It
+The Admin Dashboard measures DraftWork's multi-agent exam pipeline. It
 replaces the single-page `eval.html` telemetry view with four focused pages and
 reads only durable, recorded telemetry.
 
@@ -40,14 +40,14 @@ generation task (Celery)
                  /api/v1/evaluation/* (aggregation + analytics)
                                        │
                                        ▼
-                          four dashboard pages
+                          six dashboard pages
 ```
 
 ## API
 
-All endpoints are under `/api/v1/evaluation` and require an authenticated
-Clerk user (`require_user_id`). When `EVALUATION_DASHBOARD_TOKEN` is configured,
-a request carrying `X-Evaluation-Token` may call **read** endpoints only.
+The admin endpoints under `/api/v1/evaluation` require a verified Clerk
+administrator. Dashboard API requests use a bearer token. Browser page navigation
+uses the Clerk session cookie. There is no evaluation-token fallback.
 Benchmark creation and cancellation always require a signed-in user and a
 browser session.
 
@@ -56,16 +56,18 @@ browser session.
 | GET | `/overview` | KPIs, totals, averages per run/model exam, trends, funnel, recent runs. `days` (0 = all), `include_benchmarks`. |
 | GET | `/exams` | Paginated run list. `search`, `status`, `benchmark=exclude|include|only`, `days`, `limit`, `offset`. |
 | GET | `/exams/{exam_id}` | Full per-run report. |
-| GET | `/pipeline` | Component analytics for the selected window. |
+| GET | `/pipeline` | Quality telemetry. The dashboard requests `projection=quality`. |
+| GET | `/cost` | Recorded provider costs, usage and duration. |
+| GET | `/security` | Aggregated backend decisions over `24h`, `7d` or `30d`. |
 | GET | `/benchmarks/options` | Ready documents, question types, difficulty levels and limits. |
 | POST | `/benchmarks/estimate` | Historical cost/call/duration estimate for a configuration. |
 | GET | `/benchmarks` | Benchmarks owned by the caller. |
 | POST | `/benchmarks` | Create and start a benchmark. Supports `Idempotency-Key`. |
-| GET | `/benchmarks/{id}` | Benchmark status and results; advances orchestration. |
+| GET | `/benchmarks/{id}` | Read-only benchmark status and results. |
 | POST | `/benchmarks/{id}/cancel` | Cancel the active run and the benchmark. |
 | GET | `/benchmarks/compare?ids=a,b` | Metric deltas and comparability. |
 
-The legacy public aggregate `/api/v1/eval-summary` (and its cached aliases)
+The legacy administrator-only aggregate `/api/v1/eval-summary` (and its compatibility aliases)
 remains available for older consumers and now reports corrected counts.
 
 ## Persistence
@@ -247,3 +249,19 @@ $env:RUN_POSTGRES_TESTS=1
 ```
 
 Database tests create labelled synthetic records and delete them afterwards.
+
+## Security monitoring
+
+Security Monitoring V1 starts recording after migration 0016. It counts backend
+authentication failures, administrator and origin denials, and enforced rate
+limits. Invalid webhook signatures are authentication failures. Invalid or
+expired API tokens can be routine, and Clerk password attempts are outside this
+feed. Ordinary 404 responses, quota and legal gates, Shadow decisions, and
+provider or Redis outages do not count.
+
+Each API process aggregates counts by minute and reason in memory and flushes
+every 15 seconds with a retry-safe batch identifier. The dashboard shows pending
+and dropped counts or writer degradation. An abrupt API process exit can lose
+unflushed events. No request identifiers, IP addresses, or account identifiers
+are stored. Existing retention cleanup expires the aggregates after 30 days by
+default. Set `SECURITY_EVENT_RETENTION_DAYS` to override it.

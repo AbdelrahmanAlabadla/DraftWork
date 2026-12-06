@@ -463,7 +463,7 @@ def test_family_prompt_includes_book_heading_and_representative_context():
         [("section", " ".join(words), "المستقبلات الحسية")], client
     )
     prompt = client.calls[0]
-    assert "BOOK HEADING: المستقبلات الحسية" in prompt
+    assert 'BOOK HEADING: "المستقبلات الحسية"' in prompt
     assert "[BEGINNING]" in prompt
     assert "[MIDDLE]" in prompt
     assert "[END]" in prompt

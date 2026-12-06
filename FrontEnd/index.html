@@ -25,7 +25,7 @@
           <a class="auth-link primary" href="/sign-in.html" data-i18n="account.sign_in">Sign in</a>
         </div>
         <div id="authSignedIn" hidden>
-          <a id="dashboardLink" class="auth-link" href="/evaluation/overview.html" hidden data-i18n="account.dashboard">Evaluation dashboard</a>
+          <a id="dashboardLink" class="auth-link" href="/evaluation/overview.html" hidden data-i18n="account.dashboard">Admin Dashboard</a>
           <div id="clerkUserButton"></div>
         </div>
       </nav>
@@ -317,23 +317,7 @@
 
   <footer class="legal-footer"><nav class="legal-links" aria-label="Legal" data-i18n-aria="legal.navigation"><a href="/terms.html" data-i18n="legal.terms">Terms and Conditions</a><a href="/privacy.html" data-i18n="legal.privacy">Privacy Policy</a><a href="/cookies.html" data-i18n="legal.cookies">Cookie Policy</a></nav></footer>
   <script type="module" src="js/main.js"></script>
-  <script>
-    // Failsafe: if the module graph didn't boot (file:// open, server down,
-    // or a JS error), tell the user instead of leaving a dead page.
-    window.addEventListener("error", function () {}, true);
-    setTimeout(function () {
-      if (!window.__dwBooted) {
-        var b = document.createElement("div");
-        b.style.cssText =
-          "position:fixed;bottom:16px;left:50%;transform:translateX(-50%);" +
-          "background:#3a1010;color:#ff9a9a;border:1px solid #ff4d4d;" +
-          "padding:12px 18px;border-radius:8px;font-family:monospace;font-size:13px;z-index:999;";
-        b.textContent =
-          "UI failed to start. Run the server (python run.py) and open http://127.0.0.1:8000/";
-        document.body.appendChild(b);
-      }
-    }, 5000);
-  </script>
+  <script src="js/startup-check.js"></script>
 </body>
 
 </html>

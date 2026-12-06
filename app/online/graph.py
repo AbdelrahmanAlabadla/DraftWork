@@ -13,6 +13,7 @@ from app.config import (
     MAX_COMPLETION_ATTEMPTS_PER_SLOT,
 )
 from app.online.eval_stats import PipelineEvalStats
+from app.deadlines import check_deadline
 from app.logging_conf import get_logger
 from app.api.repositories import InvalidState
 from app.online.diagnostics import record_optional_failure
@@ -227,6 +228,7 @@ def _audit_node_output(
 def _with_progress(node, stage: str, progress: int, *, after_repair: bool = False):
     """Report the real graph step before running a node."""
     def wrapped(state: ExamState):
+        check_deadline()
         from app.online.performance import finish_timing, merge_telemetry, start_timing
         from app.llm.scheduler import scheduler_request_events, scheduler_snapshot
         stage_timing = start_timing(stage=stage)
@@ -267,6 +269,7 @@ def _with_progress(node, stage: str, progress: int, *, after_repair: bool = Fals
             })
         try:
             result = node(state)
+            check_deadline()
         except Exception as exc:
             from app.online.lifecycle import developer_diagnostic
             diagnostic = developer_diagnostic(

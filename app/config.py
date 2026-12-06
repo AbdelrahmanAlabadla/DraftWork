@@ -30,12 +30,27 @@ APP_ENV: str = (_env("APP_ENV", "local") or "local").lower()
 if APP_ENV not in {"local", "test", "production"}:
     raise ValueError("APP_ENV must be local, test, or production")
 IS_PRODUCTION: bool = APP_ENV == "production"
+SENSITIVE_DIAGNOSTICS: bool = _env_bool("SENSITIVE_DIAGNOSTICS", not IS_PRODUCTION)
+
+HSTS_MAX_AGE: int = int(_env("HSTS_MAX_AGE", "31536000") or "31536000")
+if HSTS_MAX_AGE < 0:
+    raise ValueError("HSTS_MAX_AGE must be nonnegative")
+HSTS_INCLUDE_SUBDOMAINS: bool = _env_bool("HSTS_INCLUDE_SUBDOMAINS", True)
 
 PDF_EXPORT_CONCURRENCY: int = max(
     1, min(4, int(_env("PDF_EXPORT_CONCURRENCY", "2") or "2"))
 )
 PDF_EXPORT_TIMEOUT_SECONDS: int = max(
-    10, min(300, int(_env("PDF_EXPORT_TIMEOUT_SECONDS", "90") or "90"))
+    10, min(300, int(_env("PDF_EXPORT_TIMEOUT_SECONDS", "60") or "60"))
+)
+PDF_EXPORT_TOTAL_TIMEOUT_SECONDS: int = max(
+    10, min(600, int(_env("PDF_EXPORT_TOTAL_TIMEOUT_SECONDS", "120") or "120"))
+)
+DOCX_EXPORT_TOTAL_TIMEOUT_SECONDS: int = max(
+    10, min(600, int(_env("DOCX_EXPORT_TOTAL_TIMEOUT_SECONDS", "60") or "60"))
+)
+DOCX_EXPORT_CONCURRENCY: int = max(
+    1, min(4, int(_env("DOCX_EXPORT_CONCURRENCY", "2") or "2"))
 )
 PDF_CHROMIUM_EXECUTABLE: str | None = _env("PDF_CHROMIUM_EXECUTABLE") or None
 
@@ -106,10 +121,10 @@ MAX_PARALLEL_GENERATION_CALLS: int = max(
     1, min(50, int(_env("MAX_PARALLEL_GENERATION_CALLS", "50") or "50"))
 )
 MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS: int = max(
-    1, min(10, int(_env("MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS", "10") or "10"))
+    1, min(50, int(_env("MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS", "50") or "50"))
 )
 MAX_PARALLEL_VALIDATOR_CALLS: int = max(
-    1, min(50, int(_env("MAX_PARALLEL_VALIDATOR_CALLS", "30") or "30"))
+    1, min(50, int(_env("MAX_PARALLEL_VALIDATOR_CALLS", "50") or "50"))
 )
 # Recovery V3 uses the existing Task Alignment reviewer for one semantic
 # strategy decision per initially failed question.  Its independent gate is
@@ -139,7 +154,7 @@ REPAIR_PROVIDER_TPM: int = max(
     0, int(_env("REPAIR_PROVIDER_TPM", "0") or "0")
 )
 REPAIR_REQUEST_TIMEOUT_SECONDS: int = max(
-    1, int(_env("REPAIR_REQUEST_TIMEOUT_SECONDS", "600") or "600")
+    1, int(_env("REPAIR_REQUEST_TIMEOUT_SECONDS", "350") or "350")
 )
 REPAIR_TRACE_MAX_ATTEMPTS: int = max(
     10, int(_env("REPAIR_TRACE_MAX_ATTEMPTS", "500") or "500")
@@ -158,7 +173,7 @@ VALIDATOR_PROVIDER_TPM: int = max(
     0, int(_env("VALIDATOR_PROVIDER_TPM", "0") or "0")
 )
 VALIDATOR_REQUEST_TIMEOUT_SECONDS: int = max(
-    1, int(_env("VALIDATOR_REQUEST_TIMEOUT_SECONDS", "600") or "600")
+    1, int(_env("VALIDATOR_REQUEST_TIMEOUT_SECONDS", "350") or "350")
 )
 VALIDATOR_INPUT_MAX_CHARS: int = max(
     10_000, int(_env("VALIDATOR_INPUT_MAX_CHARS", "120000") or "120000")
@@ -197,7 +212,7 @@ DUPLICATE_VALIDATOR_BATCH_SIZE: int = max(
     1, min(4, int(_env("DUPLICATE_VALIDATOR_BATCH_SIZE", "4") or "4"))
 )
 LLM_JOB_CONCURRENCY_LIMIT: int = max(
-    1, min(64, int(_env("LLM_JOB_CONCURRENCY_LIMIT", "50") or "50"))
+    1, min(50, int(_env("LLM_JOB_CONCURRENCY_LIMIT", "50") or "50"))
 )
 EMBEDDING_MODEL: str = _env("EMBEDDING_MODEL", "BAAI/bge-m3") or "BAAI/bge-m3"
 EMBEDDING_DIM: int = int(_env("EMBEDDING_DIM", "1024") or "1024")
@@ -239,7 +254,7 @@ ASSESSMENT_CATALOG_CACHE_DIR: str = (
     _env("ASSESSMENT_CATALOG_CACHE_DIR", "data/assessment_catalogs")
     or "data/assessment_catalogs"
 )
-CATALOG_MAX_TASKS: int = max(16, int(_env("CATALOG_MAX_TASKS", "48") or "48"))
+# CATALOG_MAX_TASKS was removed: it was never read by the application.
 MAX_DUPLICATE_REPAIR_ROUNDS: int = max(
     1, min(3, int(_env("MAX_DUPLICATE_REPAIR_ROUNDS", "3") or "3"))
 )
@@ -272,6 +287,7 @@ CLERK_PUBLISHABLE_KEY: str | None = _env("CLERK_PUBLISHABLE_KEY")
 CLERK_SECRET_KEY: str | None = _env("CLERK_SECRET_KEY")
 CLERK_JWT_KEY: str | None = _env("CLERK_JWT_KEY")
 CLERK_FRONTEND_API_URL: str | None = _env("CLERK_FRONTEND_API_URL")
+CLERK_WEBHOOK_SIGNING_SECRET: str | None = _env("CLERK_WEBHOOK_SIGNING_SECRET")
 CLERK_AUTHORIZED_PARTIES: tuple[str, ...] = tuple(
     origin.strip()
     for origin in (_env(
@@ -305,13 +321,31 @@ MAX_QUESTIONS_PER_GENERATION: int = max(
 MAX_MODELS_PER_GENERATION: int = max(
     1, min(4, int(_env("MAX_MODELS_PER_GENERATION", "4") or "4"))
 )
-PUBLIC_MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-PUBLIC_MAX_PDF_PAGES = 300
-PUBLIC_MAX_QUESTIONS_PER_MODEL = min(MAX_QUESTIONS_PER_GENERATION, 50)
-PUBLIC_MAX_QUESTIONS_PER_JOB = 100
-PUBLIC_GENERATION_JOBS_PER_MINUTE = 2
-PUBLIC_GENERATION_JOBS_PER_DAY = 2
-PUBLIC_GENERATION_JOBS_PER_MONTH = 15
+PUBLIC_MAX_UPLOAD_BYTES: int = max(
+    1, int(_env("PUBLIC_MAX_UPLOAD_BYTES", "104857600") or "104857600")
+)
+PUBLIC_MAX_PDF_PAGES: int = max(
+    1, int(_env("PUBLIC_MAX_PDF_PAGES", "300") or "300")
+)
+PUBLIC_MAX_QUESTIONS_PER_MODEL: int = min(
+    MAX_QUESTIONS_PER_GENERATION,
+    max(1, int(_env("PUBLIC_MAX_QUESTIONS_PER_MODEL", "50") or "50")),
+)
+PUBLIC_MAX_QUESTIONS_PER_JOB: int = max(
+    1, int(_env("PUBLIC_MAX_QUESTIONS_PER_JOB", "100") or "100")
+)
+PUBLIC_GENERATION_JOBS_PER_MINUTE = max(
+    1, int(_env("PUBLIC_GENERATION_JOBS_PER_MINUTE", "2") or "2")
+)
+PUBLIC_GENERATION_JOBS_PER_DAY = max(
+    1, int(_env("PUBLIC_GENERATION_JOBS_PER_DAY", "2") or "2")
+)
+PUBLIC_GENERATION_JOBS_PER_MONTH = max(
+    1, int(_env("PUBLIC_GENERATION_JOBS_PER_MONTH", "15") or "15")
+)
+MAX_ACTIVE_INGESTION_JOBS_PER_ACCOUNT: int = max(
+    1, int(_env("MAX_ACTIVE_INGESTION_JOBS_PER_ACCOUNT", "1") or "1")
+)
 GENERATOR_TRUE_FALSE_MAX_TOKENS: int = max(
     512, int(_env("GENERATOR_TRUE_FALSE_MAX_TOKENS", "2048") or "2048")
 )
@@ -330,9 +364,10 @@ GENERATOR_OTHER_MAX_TOKENS: int = max(
 GENERATOR_PROVIDER_MAX_OUTPUT_TOKENS: int = max(
     2048, int(_env("GENERATOR_PROVIDER_MAX_OUTPUT_TOKENS", "9000") or "9000")
 )
-MAX_ACTIVE_GENERATION_JOBS_PER_SESSION: int = max(
-    1, int(_env("MAX_ACTIVE_GENERATION_JOBS_PER_SESSION", "2") or "2")
-)
+MAX_ACTIVE_GENERATION_JOBS_PER_ACCOUNT: int = 1
+MAX_ACTIVE_GENERATION_JOBS_PER_SESSION: int = MAX_ACTIVE_GENERATION_JOBS_PER_ACCOUNT
+DAILY_DOCUMENT_INGESTION_LIMIT: int = max(1, int(_env("DAILY_DOCUMENT_INGESTION_LIMIT", "3") or "3"))
+DAILY_PAID_GENERATION_RETRY_LIMIT: int = max(0, int(_env("DAILY_PAID_GENERATION_RETRY_LIMIT", "2") or "2"))
 DEEPSEEK_INPUT_COST_PER_MTOK: float = max(
     0.0, float(_env("DEEPSEEK_INPUT_COST_PER_MTOK", "0.30") or "0.30")
 )
@@ -382,6 +417,86 @@ PARSING_TIMEOUT_SECONDS: int = max(
 GENERATION_TIMEOUT_SECONDS: int = max(
     1, int(_env("GENERATION_TIMEOUT_SECONDS", "1300") or "1300")
 )
+# Whole-task ceiling for document ingestion (parse + chunk + embeddings + titles).
+# Kept below the Celery broker visibility timeout so a message is never
+# redelivered while the task is still legitimately running.
+INGESTION_TIMEOUT_SECONDS: int = max(
+    1, int(_env("INGESTION_TIMEOUT_SECONDS", "600") or "600")
+)
+# Default per-request ceiling for LLM stages that do not set their own timeout
+# (planner, generators, catalog compiler, duplicate judge, difficulty).
+LLM_REQUEST_TIMEOUT_SECONDS: int = max(
+    1, int(_env("LLM_REQUEST_TIMEOUT_SECONDS", "350") or "350")
+)
+EMBEDDING_REQUEST_TIMEOUT_SECONDS: int = max(
+    1, int(_env("EMBEDDING_REQUEST_TIMEOUT_SECONDS", "60") or "60")
+)
+EMBEDDING_CONNECT_TIMEOUT_SECONDS: int = max(
+    1, int(_env("EMBEDDING_CONNECT_TIMEOUT_SECONDS", "5") or "5")
+)
+CELERY_VISIBILITY_TIMEOUT_SECONDS: int = max(
+    60, int(_env("CELERY_VISIBILITY_TIMEOUT_SECONDS", "3600") or "3600")
+)
+REDIS_TIMEOUT_SECONDS: int = max(
+    1, int(_env("REDIS_TIMEOUT_SECONDS", "5") or "5")
+)
+
+
+def _rate_limit_redis_url() -> str:
+    """Derive a limiter URL that does not share Celery's logical database."""
+    base = CELERY_BROKER_URL
+    explicit = _env("RATE_LIMIT_REDIS_URL")
+    if explicit:
+        target = urlparse(explicit)
+        broker = urlparse(base)
+        if (
+            target.scheme == broker.scheme and target.scheme in {"redis", "rediss"}
+            and (target.hostname, target.port or 6379) == (broker.hostname, broker.port or 6379)
+            and target.username is None and target.password is None
+            and broker.password is not None
+        ):
+            credentials = broker.netloc.rsplit("@", 1)[0]
+            return target._replace(netloc=f"{credentials}@{target.netloc}").geturl()
+        return explicit
+    if base.rstrip("/").endswith("/0"):
+        return base.rstrip("/")[:-1] + "3"
+    return base
+
+
+# Global API rate limiting. Modes: off, shadow (log only), enforce.
+RATE_LIMIT_MODE: str = (_env("RATE_LIMIT_MODE", "enforce") or "enforce").lower()
+if RATE_LIMIT_MODE not in {"off", "shadow", "enforce"}:
+    raise ValueError("RATE_LIMIT_MODE must be off, shadow, or enforce")
+RATE_LIMIT_REDIS_URL: str = _rate_limit_redis_url()
+RATE_LIMIT_PREFIX: str = _env("RATE_LIMIT_PREFIX", "rl:v1") or "rl:v1"
+RATE_LIMIT_IP_PEPPER: str = _env("RATE_LIMIT_IP_PEPPER", "") or ""
+RATE_LIMIT_CIRCUIT_SECONDS: int = max(
+    1, int(_env("RATE_LIMIT_CIRCUIT_SECONDS", "5") or "5")
+)
+RATE_LIMIT_UPLOAD_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_UPLOAD_PER_MINUTE", "2") or "2"))
+RATE_LIMIT_UPLOAD_PER_HOUR: int = max(1, int(_env("RATE_LIMIT_UPLOAD_PER_HOUR", "6") or "6"))
+RATE_LIMIT_UPLOAD_IP_PER_HOUR: int = max(1, int(_env("RATE_LIMIT_UPLOAD_IP_PER_HOUR", "20") or "20"))
+RATE_LIMIT_EXPORT_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_EXPORT_PER_MINUTE", "4") or "4"))
+RATE_LIMIT_EXPORT_IP_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_EXPORT_IP_PER_MINUTE", "12") or "12"))
+RATE_LIMIT_POLLING_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_POLLING_PER_MINUTE", "240") or "240"))
+RATE_LIMIT_POLLING_IP_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_POLLING_IP_PER_MINUTE", "600") or "600"))
+RATE_LIMIT_RETRIEVAL_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_RETRIEVAL_PER_MINUTE", "120") or "120"))
+RATE_LIMIT_RETRIEVAL_IP_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_RETRIEVAL_IP_PER_MINUTE", "300") or "300"))
+RATE_LIMIT_ACCOUNT_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_ACCOUNT_PER_MINUTE", "60") or "60"))
+RATE_LIMIT_PUBLIC_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_PUBLIC_PER_MINUTE", "60") or "60"))
+RATE_LIMIT_WEBHOOK_PER_MINUTE: int = max(1, int(_env("RATE_LIMIT_WEBHOOK_PER_MINUTE", "600") or "600"))
+POSTGRES_CONNECT_TIMEOUT_SECONDS: int = max(
+    1, int(_env("POSTGRES_CONNECT_TIMEOUT_SECONDS", "3") or "3")
+)
+POSTGRES_POOL_TIMEOUT_SECONDS: int = max(
+    1, int(_env("POSTGRES_POOL_TIMEOUT_SECONDS", "3") or "3")
+)
+POSTGRES_POOL_MAX_SIZE: int = max(
+    1, min(50, int(_env("POSTGRES_POOL_MAX_SIZE", "5") or "5"))
+)
+POSTGRES_STATEMENT_TIMEOUT_SECONDS: int = max(
+    0, int(_env("POSTGRES_STATEMENT_TIMEOUT_SECONDS", "30") or "30")
+)
 MAX_CONTENT_REPAIR_CALLS_PER_SLOT: int = max(
     1, int(_env("MAX_CONTENT_REPAIR_CALLS_PER_SLOT", "8") or "8")
 )
@@ -392,6 +507,16 @@ MAX_COMPLETION_ATTEMPTS_PER_SLOT: int = max(
     1, int(_env("MAX_COMPLETION_ATTEMPTS_PER_SLOT", "3") or "3")
 )
 JOB_HEARTBEAT_SECONDS: int = max(5, int(_env("JOB_HEARTBEAT_SECONDS", "30") or "30"))
+# Celery task retry policy (whole-task retries, separate from provider retries).
+TASK_RETRY_DELAY_SECONDS: int = max(
+    1, int(_env("TASK_RETRY_DELAY_SECONDS", "15") or "15")
+)
+INGESTION_MAX_RETRIES: int = max(
+    0, min(5, int(_env("INGESTION_MAX_RETRIES", "2") or "2"))
+)
+GENERATION_MAX_RETRIES: int = max(
+    0, min(5, int(_env("GENERATION_MAX_RETRIES", "1") or "1"))
+)
 JOB_STALE_AFTER_SECONDS: int = max(
     GENERATION_TIMEOUT_SECONDS + 30,
     int(_env("JOB_STALE_AFTER_SECONDS", "1330") or "1330"),
@@ -409,6 +534,12 @@ TEMP_EXPORT_RETENTION_SECONDS: int = max(
 CLEANUP_BATCH_SIZE: int = max(
     1, min(1000, int(_env("CLEANUP_BATCH_SIZE", "100") or "100"))
 )
+DIAGNOSTIC_FILE_RETENTION_DAYS: int = max(1, int(_env("DIAGNOSTIC_FILE_RETENTION_DAYS", "1")))
+SECURITY_EVENT_RETENTION_DAYS: int = max(1, int(_env("SECURITY_EVENT_RETENTION_DAYS", "30")))
+LLM_EXCERPT_RETENTION_DAYS: int = max(1, int(_env("LLM_EXCERPT_RETENTION_DAYS", "7")))
+EXAM_CHECKPOINT_RETENTION_DAYS: int = max(1, int(_env("EXAM_CHECKPOINT_RETENTION_DAYS", "30")))
+UNREFERENCED_CACHE_RETENTION_DAYS: int = max(1, int(_env("UNREFERENCED_CACHE_RETENTION_DAYS", "7")))
+ERASURE_RECEIPT_RETENTION_DAYS: int = max(1, int(_env("ERASURE_RECEIPT_RETENTION_DAYS", "90")))
 
 # PostgreSQL is the durable source for evaluation history.  It is optional at
 # runtime so a telemetry outage never prevents the core exam-generation flow.
@@ -490,6 +621,22 @@ def validate_runtime_config() -> None:
         problems.append("CELERY_BROKER_URL requires Redis authentication in production. Set REDIS_PASSWORD or a broker URL with credentials")
     if placeholder(LLAMA_PARSE_API):
         problems.append("LLAMA_PARSE_API is required")
+    if INGESTION_TIMEOUT_SECONDS >= CELERY_VISIBILITY_TIMEOUT_SECONDS:
+        problems.append(
+            "INGESTION_TIMEOUT_SECONDS must be below CELERY_VISIBILITY_TIMEOUT_SECONDS"
+        )
+    if GENERATION_TIMEOUT_SECONDS >= CELERY_VISIBILITY_TIMEOUT_SECONDS:
+        problems.append(
+            "GENERATION_TIMEOUT_SECONDS must be below CELERY_VISIBILITY_TIMEOUT_SECONDS"
+        )
+    if PDF_EXPORT_TIMEOUT_SECONDS > PDF_EXPORT_TOTAL_TIMEOUT_SECONDS:
+        problems.append(
+            "PDF_EXPORT_TIMEOUT_SECONDS must not exceed PDF_EXPORT_TOTAL_TIMEOUT_SECONDS"
+        )
+    if RATE_LIMIT_MODE != "off" and placeholder(RATE_LIMIT_IP_PEPPER):
+        problems.append(
+            "RATE_LIMIT_IP_PEPPER must be a non-placeholder secret when rate limiting is enabled"
+        )
     if placeholder(METRICS_TOKEN) or len(METRICS_TOKEN or "") < 24:
         problems.append("METRICS_TOKEN must contain at least 24 characters")
     if placeholder(CLERK_PUBLISHABLE_KEY):
@@ -539,8 +686,7 @@ GENERATION_CONTEXT_TOKENS: int = int(
 # --- Semantic structure generation (offline) ------------------------------
 STRUCTURES_DIR: str = _env("STRUCTURES_DIR", "data/structures") or "data/structures"
 
-# Exact dumps of the offline pipeline for inspection: the RAW LlamaParse output
-# and the chunking report are copied here for every uploaded document.
+# Optional exact parser outputs and chunk reports for local inspection.
 PARSED_OUTPUT_DIR: str = _env("PARSED_OUTPUT_DIR", "data/parsed output") or "data/parsed output"
 
 # Dense cosine-similarity thresholds used by the chunking pipeline.

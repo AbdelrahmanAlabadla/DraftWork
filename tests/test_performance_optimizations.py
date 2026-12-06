@@ -16,12 +16,12 @@ def test_shared_scheduler_never_exceeds_configured_job_ceiling(monkeypatch):
     scheduler.reset_scheduler_for_tests()
 
 
-def test_catalog_scheduler_has_scoped_fifty_request_capacity(monkeypatch):
+def test_catalog_scheduler_shares_the_configured_job_ceiling(monkeypatch):
     monkeypatch.setattr(scheduler.config, "LLM_JOB_CONCURRENCY_LIMIT", 3)
     monkeypatch.setattr(scheduler.config, "MAX_PARALLEL_CATALOG_CALLS", 50)
     scheduler.reset_scheduler_for_tests()
     assert scheduler.scheduler_snapshot()["limit"] == 3
-    assert scheduler.scheduler_snapshot(agent="assessment_compiler")["limit"] == 50
+    assert scheduler.scheduler_snapshot(agent="assessment_compiler")["limit"] == 3
     scheduler.reset_scheduler_for_tests()
     active = 0
     peak = 0

@@ -141,14 +141,14 @@ def test_planned_item_renders_only_selected_variation_contract():
     }
     rendered = prompts._format_planned_item(1, plan)
 
-    assert "selected_variation_id=variation-selected" in rendered
+    assert 'selected_variation_id="variation-selected"' in rendered
     assert "selected_variation=" in rendered
     assert "variation-unused" not in rendered
     assert "allowed_variations=" not in rendered
     assert "permitted_variations=" not in rendered
     for required in (
-        "task_id=task-1",
-        "difficulty=medium", "task_context=",
+        'task_id="task-1"',
+        'difficulty="medium"', "task_context=",
     ):
         assert required in rendered
     selected = rendered.split("selected_variation=", 1)[1].split(" | ", 1)[0]

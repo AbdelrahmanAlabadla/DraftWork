@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Security | DraftWork Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../css/evaluation/base.css" />
+  <link rel="stylesheet" href="../css/evaluation/pipeline.css" />
+</head>
+
+<body class="dash">
+  <header id="dashHeader"></header>
+  <main class="shell">
+    <div class="page-head">
+      <div>
+        <h1>Security</h1>
+        <p>Security decisions made by DraftWork.</p>
+      </div>
+      <div class="page-head-actions">
+        <label class="field">
+          <span>Period</span>
+          <select class="select" id="windowSelect" aria-label="Time window">
+            <option value="24h" selected>Last 24 hours</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+          </select>
+        </label>
+
+      </div>
+    </div>
+    <div id="pageBody"></div>
+  </main>
+  <script type="module" src="../js/evaluation/security.js"></script>
+</body>
+
+</html>

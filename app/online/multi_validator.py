@@ -15,7 +15,9 @@ from typing import Any, Callable, Iterable
 from pydantic import ValidationError
 
 from app import config
+from app.deadlines import deadline_slot, sleep_with_deadline
 from app.llm.client import request_structured
+from app.llm.prompt_data import prompt_json
 from app.llm.schemas import (
     SpecializedValidatorResponse,
     SpecializedValidatorVerdict,
@@ -103,7 +105,7 @@ class _ProviderRateLimiter:
                     requests.append(now)
                     tokens.append((now, estimated_tokens))
                     return
-            time.sleep(min(wait, 1.0))
+            sleep_with_deadline(min(wait, 1.0))
 
 
 _RATE_LIMITER = _ProviderRateLimiter()
@@ -686,6 +688,12 @@ ROLE_INSTRUCTIONS = {
     "quantitative": "Independently verify calculations, algebra, equations, derivations, solution steps, units, rounding, significant figures, givens, constraints, solvability, and MCQ numeric answer mapping. First determine solvability using only student-visible content: question and options for MCQ; question and displayed Word Bank for Fill in the Blank; statement for True/False; equation for Equation; term for Definition; or question for Why/Essay/Word Problem. Keyed answers, solution steps, reference answers, and solution_certificate may diagnose inconsistencies but never count as student-available givens. MCQ options count as candidate values only when selecting among them is the assigned work. If an essential numerical value, constraint, supplied formula, definition, context, or variable definition is absent, distinguish it from an incorrect calculation and report missing_required_given with category, every exact omission in missing_information, the student-facing field in fields_to_fix, a precise reason, and an actionable expected_fix. Do not require a formula the selected task expects the student to know, select, formulate, or derive. Accept consistent variable renaming and mathematically equivalent formulas or inequalities. Do not report unsupported_given or missing_required_given merely because the generated numbers differ from an illustrative Catalog or source example; verify the instance against the stated relationship and constraints instead. Apply unit_contract: a dimensionally valid unit change is not unit_inconsistency when unit_policy is flexible; for constrained or essential policy the conversion must be derivable from stated givens or the source, otherwise report unit_inconsistency or unsupported_given. A source_unit_conflict is an evidence defect, not a student error. Include concise calculation_evidence. Do not judge prose style, grounding, task identity, or difficulty.",
 }
 
+ROLE_INSTRUCTIONS["quantitative"] += (
+    " For a supplied solution_certificate, compare its givens, calculation steps, "
+    "and final answer with the current item and your independent calculation. "
+    "Report any stale or inconsistent field, even if the displayed answer is correct."
+)
+
 ROLE_INSTRUCTIONS["answer_correctness"] = (
     "For Fill in the Blank, substitute every Word Bank term into every blank. "
     "The keyed answer must fit grammatically, including number, gender, definiteness, "
@@ -1012,9 +1020,9 @@ def _compact_batch_payload(
 
 def _user_prompt(role: str, payloads: list[dict[str, Any]], *, corrective: str = "") -> str:
     prefix = f"{corrective}\n" if corrective else ""
-    return prefix + "Validate this isolated DATA payload:\n<VALIDATION_DATA>\n" + json.dumps(
+    return prefix + "Validate this isolated DATA payload:\n<VALIDATION_DATA>\n" + prompt_json(
         {"validator": role, **_compact_batch_payload(payloads)},
-        ensure_ascii=False, separators=(",", ":")
+        separators=(",", ":")
     ) + "\n</VALIDATION_DATA>"
 
 
@@ -1053,15 +1061,17 @@ def _parse_rows(role: str, raw: Any, expected_ids: set[str]) -> tuple[dict[str, 
         return {}, {qid: "invalid response envelope" for qid in expected_ids}
     valid: dict[str, dict[str, Any]] = {}
     errors: dict[str, str] = {}
+    seen: set[str] = set()
     for index, row in enumerate(raw["verdicts"]):
         qid = str(row.get("question_id") or "") if isinstance(row, dict) else ""
         if qid not in expected_ids:
             errors[qid or f"row_{index}"] = "unexpected or missing question_id"
             continue
-        if qid in valid:
+        if qid in seen:
             errors[qid] = "duplicate question_id"
             valid.pop(qid, None)
             continue
+        seen.add(qid)
         try:
             row = dict(row)
             if row.get("original_issue_checks") is None:
@@ -1218,7 +1228,7 @@ def _call_once(
         "user_prompt": _bounded(prompt), "input_payload": _bounded(payloads),
     }
     try:
-        with _VALIDATION_CALL_GATE:
+        with deadline_slot(_VALIDATION_CALL_GATE):
             raw = request_structured(
                 client, prompt, response_model=SpecializedValidatorResponse,
                 schema_name=f"{role}_validator_response", agent=f"{role}_validator",
@@ -1244,16 +1254,25 @@ def _call_once(
             if coverage_error:
                 valid.pop(qid, None)
                 errors[qid] = coverage_error
-        trace.update(raw_provider_output=_bounded(raw), parsed_verdicts=_bounded(valid), schema_errors=errors)
+        trace.update(raw_provider_output=_bounded(raw), parsed_verdicts=_bounded(valid))
+        trace["schema_error_count"] = len(errors)
+        if config.SENSITIVE_DIAGNOSTICS:
+            trace["schema_errors"] = errors
     except Exception as exc:  # provider/transport/schema-envelope failure is operational
         valid = {}
         errors = {item.question_id: f"{type(exc).__name__}: {exc}" for item in items}
-        trace.update(provider_exception={"type": type(exc).__name__, "message": str(exc)[:2000]})
+        trace["provider_exception"] = {"type": type(exc).__name__}
+        if config.SENSITIVE_DIAGNOSTICS:
+            trace["provider_exception"]["message"] = str(exc)[:2000]
     trace["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
     usage = deepcopy(getattr(client, "last_usage", None) or {})
     if usage:
         trace["usage"] = usage
-    logger.info("validator_attempt %s", json.dumps(_bounded(trace, content=False), ensure_ascii=False, default=str))
+    logger.info(
+        "validator_attempt %s", json.dumps(_bounded(trace, content=False), ensure_ascii=False, default=str),
+        extra={"event": "validator_attempt", "agent_role": role, "provider": provider,
+               "model": model, "duration_ms": trace["duration_ms"]},
+    )
     return valid, errors, trace
 
 
@@ -1268,20 +1287,20 @@ def _run_role_batch(
     resolved.update(valid); traces.append(trace)
     missing = [item for item in items if item.question_id not in resolved]
     if missing:
-        time.sleep(0.25)
+        sleep_with_deadline(0.25)
         detail = "; ".join(f"{item.question_id}: {errors.get(item.question_id, 'invalid')}" for item in missing)
         corrective_size = max(1, (len(missing) + 1) // 2)
         for start in range(0, len(missing), corrective_size):
             corrective_items = missing[start:start + corrective_size]
             valid, errors, trace = _call_once(
                 role, corrective_items, client_factory, attempt=2, phase="corrective_smaller_batch",
-                corrective=f"The prior response was invalid for these IDs: {detail}. Return corrected verdicts only for them.",
+                corrective=f"The prior response was invalid for these IDs: {prompt_json(detail)}. Return corrected verdicts only for them.",
             )
             resolved.update(valid); traces.append(trace)
     for item in items:
         if item.question_id in resolved:
             continue
-        time.sleep(0.25)
+        sleep_with_deadline(0.25)
         valid, errors, trace = _call_once(
             role, [item], client_factory, attempt=3, phase="single_question_fallback",
             corrective="Return one complete schema-valid verdict for this question.",

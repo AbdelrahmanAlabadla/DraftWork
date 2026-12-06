@@ -60,24 +60,28 @@ const clerkAppearance = {
 let clerk = null;
 try {
   clerk = await initClerk();
-} catch (_) {
+} catch (error) {
   if (loading) loading.hidden = true;
   if (target) {
     target.classList.add("auth-error");
-    target.textContent = t("account.unavailable");
+    target.textContent = error.message || t("account.unavailable");
   }
 }
 if (!clerk || !target) {
   if (loading) loading.hidden = true;
   if (target && !target.textContent) target.textContent = t("account.unavailable");
 } else if (clerk.isSignedIn) {
-  window.location.replace(redirectUrl);
+  // Already signed in: returning users go straight to their destination. The
+  // consent gate is enforced by accountConfirmations() on protected actions and
+  // by SessionMiddleware on dashboard pages, so the extra hop only flashed the
+  // (already accepted) consent form.
+  window.location.replace(destination);
 } else if (document.body.dataset.authPage === "signup") {
   if (loading) loading.hidden = true;
   clerk.mountSignUp(target, {
     signInUrl,
     routing: "hash",
-    signInForceRedirectUrl: redirectUrl,
+    signInForceRedirectUrl: destination,
     forceRedirectUrl: redirectUrl,
     appearance: clerkAppearance,
   });
@@ -87,7 +91,7 @@ if (!clerk || !target) {
     signUpUrl,
     routing: "hash",
     signUpForceRedirectUrl: redirectUrl,
-    forceRedirectUrl: redirectUrl,
+    forceRedirectUrl: destination,
     appearance: clerkAppearance,
   });
 }

@@ -62,6 +62,43 @@ def test_old_machine_token_cannot_grant_read_access(monkeypatch):
     assert denied.status_code == 401
 
 
+def test_benchmark_advance_requires_admin(monkeypatch):
+    _stub_session(monkeypatch)
+    path = "/api/v1/evaluation/benchmarks/sample/advance"
+    assert client.post(path).status_code == 401
+
+    stub_signed_in(monkeypatch)
+
+    async def not_admin(_identity):
+        return False
+
+    monkeypatch.setattr(session_middleware, "is_dashboard_admin", not_admin)
+    assert client.post(path).status_code == 403
+
+
+def test_benchmark_get_only_reads_and_advance_returns_updated_detail(authed, monkeypatch):
+    calls = []
+
+    def read(benchmark_id, **owner):
+        calls.append(("read", benchmark_id, owner))
+        return {"benchmark_id": benchmark_id, "status": "running"}
+
+    def advance(benchmark_id, **owner):
+        calls.append(("advance", benchmark_id, owner))
+        return {"id": benchmark_id} if benchmark_id == "sample" else None
+
+    monkeypatch.setattr(benchmarks, "get_benchmark", read)
+    monkeypatch.setattr(benchmarks, "advance_benchmark", advance)
+    base = "/api/v1/evaluation/benchmarks"
+    assert authed.get(f"{base}/sample").status_code == 200
+    assert calls == [("read", "sample", {"session_id": "session-test", "user_id": "user-test"})]
+    assert authed.post(f"{base}/sample/advance").json()["status"] == "running"
+    assert authed.post(f"{base}/other/advance").status_code == 404
+    assert [(action, bid) for action, bid, _ in calls] == [
+        ("read", "sample"), ("advance", "sample"), ("read", "sample"), ("advance", "other"),
+    ]
+
+
 def test_overview_endpoint_forwards_filters(authed, monkeypatch):
     captured = {}
 

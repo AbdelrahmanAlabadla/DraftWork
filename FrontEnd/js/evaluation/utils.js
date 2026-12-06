@@ -165,15 +165,3 @@ export function coverage(known, total) {
   if (!total) return "No recorded calls";
   return `${num(known)} of ${num(total)} calls reported usage`;
 }
-
-export function el(html) {
-  const template = document.createElement("template");
-  template.innerHTML = html.trim();
-  return template.content.firstElementChild;
-}
-
-export function mount(target, html) {
-  const node = typeof target === "string" ? document.getElementById(target) : target;
-  if (node) node.innerHTML = html;
-  return node;
-}

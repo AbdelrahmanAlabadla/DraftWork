@@ -9,6 +9,7 @@ from pydantic import Field
 
 from app.config import PLANNER_SNIPPET_TOKENS
 from app.llm.client import request_structured
+from app.llm.prompt_data import chunk_evidence, prompt_json
 from app.llm.factory import create_llm_client
 from app.llm.deepseek import DeepSeekIncompleteError, DeepSeekValidationError
 from app.llm.schemas import (
@@ -1338,7 +1339,8 @@ def plan_exams(state: ExamState) -> dict[str, Any]:
     requested_slots = sum(count for _qtype, count in tasks) * num_models
     try:
         system_prompt, user_prompt = build_planner_prompt(
-            num_models, tasks, planner_context, difficulty=difficulty, language=language
+            num_models, tasks, planner_context, difficulty=difficulty, language=language,
+            source_chunks=state.get("retrieved_chunks"),
         )
         raw = _call_planner(
             user_prompt,
@@ -1491,10 +1493,7 @@ def _continue_plan_slots(
     relevant_chunks = [
         chunk for chunk in chunks if str(chunk.get("child_id")) in relevant_ids
     ]
-    source = "\n\n".join(
-        f"[source_chunk_id={chunk.get('child_id')}]\n{chunk.get('content', '')}"
-        for chunk in relevant_chunks
-    )
+    source = prompt_json(chunk_evidence(relevant_chunks))
     occupied = [
         (str(item.get("slot_id") or ""), duplicate_task_key(item), scenario_repetition_key(item))
         for item in _plan_items_by_slot(plans).values()
@@ -2183,10 +2182,7 @@ def _repair_plan_slot(
     relevant_chunks = [
         chunk for chunk in chunks if str(chunk.get("child_id")) in relevant_ids
     ]
-    source = "\n\n".join(
-        f"[source_chunk_id={chunk.get('child_id')}]\n{chunk.get('content', '')}"
-        for chunk in relevant_chunks
-    )
+    source = prompt_json(chunk_evidence(relevant_chunks))
     occupied = [
         {
             "slot_id": other_sid,
@@ -2232,7 +2228,7 @@ def _repair_plan_slot(
         "result, or multi-step result. For derive_relationship, the idea must explicitly require "
         "a real source-grounded derivation; otherwise choose a different supported operation and "
         "matching reasoning_mode/target.\n\n"
-        f"Validation failure:\n" + "\n".join(f"- {e}" for e in _slot_errors(errors, sid)) +
+        f"Validation failure:\n" + prompt_json(_slot_errors(errors, sid)) +
         f"\n\nCurrent invalid slot:\n{json.dumps(current, ensure_ascii=False)}\n\n"
         f"Compact assessment guidance:\n{json.dumps(compact_profile, ensure_ascii=False)}\n\n"
         f"Conflicting slot fingerprint:\n{json.dumps(conflict_fingerprint, ensure_ascii=False)}\n\n"

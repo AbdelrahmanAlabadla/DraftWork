@@ -11,6 +11,7 @@ import {
   loadingState,
   meter,
   missingChip,
+  markup,
   mountHeader,
   notice,
   panel,
@@ -235,15 +236,15 @@ function qtypeTable(report) {
     .map(([qtype, bucket]) => {
       const rates = bucket.rates || {};
       return [
-        `<span class="strong">${escapeHtml(labelize(qtype))}</span>`,
-        `<span class="nowrap">${num(bucket.requested_questions)}</span>`,
-        `<span class="nowrap">${num(bucket.generated_first)}</span>`,
-        `<span class="nowrap">${rates.first_validation_pass_rate === null ? "—" : pct(rates.first_validation_pass_rate)}</span>`,
-        `<span class="nowrap">${rates.validation_coverage_rate === null ? "—" : pct(rates.validation_coverage_rate)}</span>`,
-        `<span class="nowrap">${num(bucket.repair_sent)} / ${num(bucket.repair_succeeded)}</span>`,
-        `<span class="nowrap">${num(bucket.final_valid)}</span>`,
-        `<span class="nowrap">${rates.final_success_rate === null ? "—" : pct(rates.final_success_rate)}</span>`,
-        `<span class="nowrap">${num(bucket.generation_rejected)}</span>`,
+        markup`<span class="strong">${labelize(qtype)}</span>`,
+        markup`<span class="nowrap">${num(bucket.requested_questions)}</span>`,
+        markup`<span class="nowrap">${num(bucket.generated_first)}</span>`,
+        markup`<span class="nowrap">${rates.first_validation_pass_rate === null ? "—" : pct(rates.first_validation_pass_rate)}</span>`,
+        markup`<span class="nowrap">${rates.validation_coverage_rate === null ? "—" : pct(rates.validation_coverage_rate)}</span>`,
+        markup`<span class="nowrap">${num(bucket.repair_sent)} / ${num(bucket.repair_succeeded)}</span>`,
+        markup`<span class="nowrap">${num(bucket.final_valid)}</span>`,
+        markup`<span class="nowrap">${rates.final_success_rate === null ? "—" : pct(rates.final_success_rate)}</span>`,
+        markup`<span class="nowrap">${num(bucket.generation_rejected)}</span>`,
       ];
     });
   return table(
@@ -260,12 +261,12 @@ function modelTable(report) {
     .map(([number, bucket]) => {
       const rates = bucket.rates || {};
       return [
-        `<span class="strong">Model ${escapeHtml(number)}</span>`,
-        `<span class="nowrap">${num(bucket.requested_questions)}</span>`,
-        `<span class="nowrap">${rates.first_validation_pass_rate === null ? "—" : pct(rates.first_validation_pass_rate)}</span>`,
-        `<span class="nowrap">${rates.repair_success_rate === null ? "—" : pct(rates.repair_success_rate)}</span>`,
-        `<span class="nowrap">${num(bucket.final_valid)}</span>`,
-        `<span class="nowrap">${rates.final_success_rate === null ? "—" : pct(rates.final_success_rate)}</span>`,
+        markup`<span class="strong">Model ${number}</span>`,
+        markup`<span class="nowrap">${num(bucket.requested_questions)}</span>`,
+        markup`<span class="nowrap">${rates.first_validation_pass_rate === null ? "—" : pct(rates.first_validation_pass_rate)}</span>`,
+        markup`<span class="nowrap">${rates.repair_success_rate === null ? "—" : pct(rates.repair_success_rate)}</span>`,
+        markup`<span class="nowrap">${num(bucket.final_valid)}</span>`,
+        markup`<span class="nowrap">${rates.final_success_rate === null ? "—" : pct(rates.final_success_rate)}</span>`,
       ];
     });
   return table(["Version", "Requested", "First pass", "Repair", "Final", "Final rate"], rows, {
@@ -280,23 +281,23 @@ function stageTable(report) {
     const llm = stage.llm || {};
     const share = totalWall && stage.wall_ms ? (Number(stage.wall_ms) / totalWall) * 100 : 0;
     return [
-      `<span class="strong">${escapeHtml(labelize(stage.stage))}</span>`,
-      `<span class="nowrap">${duration(stage.wall_ms)}</span>
+      markup`<span class="strong">${labelize(stage.stage)}</span>`,
+      markup`<span class="nowrap">${duration(stage.wall_ms)}</span>
        <div class="timeline-bar" title="Share of recorded stage time"><span style="width:${share.toFixed(1)}%"></span></div>`,
-      `<span class="nowrap">${duration(llm.call_time_ms)}</span>`,
-      `<span class="nowrap">${num(llm.calls)}</span>`,
-      `<span class="nowrap">${num(llm.failed)}</span>`,
-      `<span class="nowrap">${num(llm.retries)}</span>`,
-      `<span class="nowrap">${compact(llm.input_tokens)} / ${compact(llm.output_tokens)} / ${compact(llm.reasoning_tokens)} / ${compact(llm.cached_tokens)}</span>`,
-      `<span class="nowrap">${money(llm.estimated_cost_usd)}</span>`,
-      `<span class="nowrap">${duration(llm.latency?.avg_ms)} / ${duration(llm.latency?.p95_ms)}</span>`,
+      markup`<span class="nowrap">${duration(llm.call_time_ms)}</span>`,
+      markup`<span class="nowrap">${num(llm.calls)}</span>`,
+      markup`<span class="nowrap">${num(llm.failed)}</span>`,
+      markup`<span class="nowrap">${num(llm.retries)}</span>`,
+      markup`<span class="nowrap">${compact(llm.input_tokens)} / ${compact(llm.output_tokens)} / ${compact(llm.reasoning_tokens)} / ${compact(llm.cached_tokens)}</span>`,
+      markup`<span class="nowrap">${money(llm.estimated_cost_usd)}</span>`,
+      markup`<span class="nowrap">${duration(llm.latency?.avg_ms)} / ${duration(llm.latency?.p95_ms)}</span>`,
     ];
   });
   return table(
     [
       "Stage",
-      { label: "Recorded wall time", className: "" },
-      { label: "Σ call time", className: "" },
+      "Recorded wall time",
+      "Σ call time",
       "Calls",
       "Failed",
       "Retries",
@@ -329,7 +330,7 @@ function llmTotals(report) {
 
 function providerTable(report) {
   const rows = (report.llm?.by_provider_model || []).map((group) => [
-    `<span class="mono">${escapeHtml(group.key)}</span>`,
+    markup`<span class="mono">${group.key}</span>`,
     num(group.calls),
     num(group.failed),
     num(group.retries),
@@ -359,7 +360,7 @@ function recoverySection(report) {
         + Number(byOutcome.candidate_generation_failed || 0)
         + Number(byOutcome.strategy_skipped || 0);
       return [
-        `<span class="strong">${escapeHtml(strategy)}</span>`,
+        markup`<span class="strong">${strategy}</span>`,
         num(count),
         num(accepted),
         rate === null ? "—" : pct(rate),
@@ -429,7 +430,7 @@ function missingSection(report) {
     return notice("All telemetry layers are available for this run.", "");
   }
   return notice(
-    `<strong>Unavailable for this run:</strong> ${gaps.map(([, label]) => escapeHtml(label)).join(", ")}.
+    markup`<strong>Unavailable for this run:</strong> ${gaps.map(([, label]) => label).join(", ")}.
      Historical runs predate some telemetry; values are shown as “—” rather than estimated.`,
     "warn",
   );
@@ -463,7 +464,7 @@ function renderDetail() {
   const summary = report.summary || {};
   const statusToneKey = statusTone(report.status);
   body.innerHTML = `
-    ${report.failure_code ? notice(`This run ended as <strong>${escapeHtml(report.status_label)}</strong>: ${escapeHtml(report.failure_code)}${report.failure_message ? ` — ${escapeHtml(report.failure_message)}` : ""}`, "bad") : ""}
+    ${report.failure_code ? notice(markup`This run ended as <strong>${report.status_label}</strong>: ${report.failure_code}${report.failure_message ? ` — ${report.failure_message}` : ""}`, "bad") : ""}
     <section id="summary" class="section">
       <div class="grid grid-4 detail-kpis">
         ${kpi({ label: "Requested", value: num(summary.requested), detail: `${num(summary.generated_first)} generated · ${num(summary.final_valid)} finalized` })}

@@ -391,8 +391,25 @@ const accountStrings = {
     "legal.cookies": "Cookie Policy",
     "account.sign_in": "Sign in",
     "account.sign_up": "Create an account",
-    "account.dashboard": "Evaluation dashboard",
+    "account.dashboard": "Admin Dashboard",
     "account.my_exams": "My Exams",
+    "deletion.documents_section": "Documents",
+    "deletion.manage_documents": "Manage uploaded documents",
+    "deletion.account_section": "Delete account",
+    "deletion.account_description": "Permanently delete your DraftWork account, uploaded documents, and saved exams.",
+    "deletion.delete_document": "Delete document",
+    "deletion.delete_exam": "Delete exam",
+    "deletion.delete_account": "Delete DraftWork account",
+    "deletion.confirm_document": "Permanently delete this PDF and its processed data? Delete any saved exams that depend on it first.",
+    "deletion.confirm_exam": "Permanently delete this saved exam and any exports held by DraftWork? Copies you already downloaded will stay on your device.",
+    "deletion.confirm_account": "Permanently delete your DraftWork account, uploaded documents, and saved exams, and request deletion of your Clerk sign-in account?",
+    "deletion.document_has_saved_exams": "Delete the saved exams that use this document first.",
+    "deletion.deletion_wait_for_jobs": "Processing is still active or stopping. Try again after it finishes.",
+    "deletion.accepted": "Deletion requested.",
+    "deletion.failed": "Could not request deletion. Please try again.",
+    "deletion.loading": "Loading documents…",
+    "deletion.load_failed": "Could not load your documents.",
+    "deletion.no_documents": "You have no uploaded documents.",
     "account.signin_title": "Sign in to DraftWork",
     "account.signup_title": "Create your DraftWork account",
     "account.signin_help": "Continue with Google or use your email and password.",
@@ -408,7 +425,7 @@ const accountStrings = {
     "account.dashboard_session": "Your dashboard session could not be established. Allow essential Clerk cookies and try again.",
     "account.version_changed": "The document version has changed. Reload this page and review the current documents.",
     "account.denied_title": "Access Denied",
-    "account.denied_text": "This account is not authorized to access the evaluation dashboard.",
+    "account.denied_text": "This account is not authorized to access the Admin Dashboard.",
     "account.legal_title": "Review DraftWork’s legal documents",
     "account.legal_help": "Read both documents before continuing. Acknowledging the Privacy Policy means you have read it.",
     "account.legal_terms": "I agree to the Terms and Conditions.",
@@ -423,6 +440,11 @@ const accountStrings = {
     "account.ai_hide": "Don't show this message again",
     "account.ai_agree": "I Understand",
     "account.reselect": "Choose your PDF again to upload it.",
+    "account.rate_limited": "Too many requests. Please wait a moment and try again.",
+    "account.rate_limited_wait": "Too many requests. You can try again in {seconds} s.",
+    "account.ingestion_daily_limit": "Your daily allowance for new document uploads is exhausted. It resets at midnight UTC.",
+    "account.generation_retry_daily_limit": "Your daily allowance for generation retries is exhausted. It resets at midnight UTC.",
+    "account.rate_limited_unavailable": "The service is briefly busy. Please try again shortly.",
   },
   ar: {
     "legal.navigation": "المستندات القانونية",
@@ -431,8 +453,25 @@ const accountStrings = {
     "legal.cookies": "سياسة ملفات تعريف الارتباط",
     "account.sign_in": "تسجيل الدخول",
     "account.sign_up": "إنشاء حساب",
-    "account.dashboard": "لوحة التقييم",
+    "account.dashboard": "لوحة الإدارة",
     "account.my_exams": "اختباراتي",
+    "deletion.documents_section": "المستندات",
+    "deletion.manage_documents": "إدارة المستندات المرفوعة",
+    "deletion.account_section": "حذف الحساب",
+    "deletion.account_description": "احذف حساب DraftWork والمستندات المرفوعة والاختبارات المحفوظة نهائيًا.",
+    "deletion.delete_document": "حذف المستند",
+    "deletion.delete_exam": "حذف الاختبار",
+    "deletion.delete_account": "حذف حساب DraftWork",
+    "deletion.confirm_document": "هل تريد حذف ملف PDF وبياناته المعالجة نهائيًا؟ احذف أولًا أي اختبارات محفوظة تعتمد عليه.",
+    "deletion.confirm_exam": "هل تريد حذف هذا الاختبار المحفوظ وأي ملفات مُصدَّرة يحتفظ بها DraftWork نهائيًا؟ ستبقى النسخ التي نزّلتها على جهازك.",
+    "deletion.confirm_account": "هل تريد حذف حساب DraftWork ومستنداتك واختباراتك المحفوظة نهائيًا، وطلب حذف حساب تسجيل الدخول لدى Clerk؟",
+    "deletion.document_has_saved_exams": "احذف أولًا الاختبارات المحفوظة التي تستخدم هذا المستند.",
+    "deletion.deletion_wait_for_jobs": "لا تزال المعالجة جارية أو قيد الإيقاف. حاول مرة أخرى بعد انتهائها.",
+    "deletion.accepted": "تم طلب الحذف.",
+    "deletion.failed": "تعذّر طلب الحذف. حاول مرة أخرى.",
+    "deletion.loading": "جارٍ تحميل المستندات…",
+    "deletion.load_failed": "تعذّر تحميل مستنداتك.",
+    "deletion.no_documents": "ليس لديك مستندات مرفوعة.",
     "account.signin_title": "تسجيل الدخول إلى DraftWork",
     "account.signup_title": "إنشاء حساب في DraftWork",
     "account.signin_help": "تابع باستخدام Google أو سجّل الدخول بالبريد الإلكتروني وكلمة المرور.",
@@ -445,10 +484,10 @@ const accountStrings = {
     "account.loading": "جارٍ تحميل شاشة الدخول الآمن…",
     "account.unavailable": "يتعذر الوصول إلى الحساب مؤقتًا. يرجى المحاولة مجددًا.",
     "account.sign_in_required": "سجّل الدخول للمتابعة.",
-    "account.dashboard_session": "تعذّر بدء جلسة لوحة التقييم. اسمح بملفات Clerk الضرورية وحاول مجددًا.",
+    "account.dashboard_session": "تعذّر بدء جلسة لوحة الإدارة. اسمح بملفات Clerk الضرورية وحاول مجددًا.",
     "account.version_changed": "تغيّر إصدار المستند. حدّث الصفحة وراجع المستندات الحالية.",
     "account.denied_title": "الوصول مرفوض",
-    "account.denied_text": "لا يملك هذا الحساب صلاحية الوصول إلى لوحة التقييم.",
+    "account.denied_text": "لا يملك هذا الحساب صلاحية الوصول إلى لوحة الإدارة.",
     "account.legal_title": "مراجعة مستندات DraftWork القانونية",
     "account.legal_help": "يرجى قراءة المستندين قبل المتابعة. الإقرار بسياسة الخصوصية يعني أنك قرأتها.",
     "account.legal_terms": "أوافق على الشروط والأحكام.",
@@ -463,6 +502,11 @@ const accountStrings = {
     "account.ai_hide": "لا تعرض هذه الرسالة مرة أخرى",
     "account.ai_agree": "أفهم ذلك",
     "account.reselect": "اختر ملف PDF مرة أخرى لرفعه.",
+    "account.rate_limited": "طلبات كثيرة جدًا. يرجى الانتظار قليلًا ثم المحاولة مرة أخرى.",
+    "account.rate_limited_wait": "طلبات كثيرة جدًا. يمكنك إعادة المحاولة بعد {seconds} ثانية.",
+    "account.ingestion_daily_limit": "استنفدت الحد اليومي لرفع المستندات الجديدة. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
+    "account.generation_retry_daily_limit": "استنفدت الحد اليومي لمحاولات إعادة إنشاء الاختبارات. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
+    "account.rate_limited_unavailable": "الخدمة مشغولة مؤقتًا. يرجى المحاولة بعد قليل.",
   },
 };
 
@@ -497,12 +541,27 @@ export function localizedError(detail, fallbackKey, params) {
     copyright_confirmation_required: "account.copyright_title",
     ai_disclosure_required: "account.ai_title",
     confirmation_version_changed: "account.version_changed",
+    rate_limited: "account.rate_limited",
+    INGESTION_DAILY_LIMIT: "account.ingestion_daily_limit",
+    GENERATION_RETRY_DAILY_LIMIT: "account.generation_retry_daily_limit",
+    rate_limiter_unavailable: "account.rate_limited_unavailable",
   };
   if (Object.hasOwn(accountErrors, message)) return t(accountErrors[message]);
   if (current === "ar") {
     return /[\u0600-\u06ff]/.test(message) ? message : t(fallbackKey, params);
   }
   return message || t(fallbackKey, params);
+}
+
+export function rateLimitMessage(response) {
+  if (response.status !== 429) return null;
+  const seconds = Number(response.headers.get("Retry-After"));
+  return Number.isFinite(seconds) && seconds > 0
+    ? t("account.rate_limited_wait", {
+      seconds: new Intl.NumberFormat(uiLanguage() === "ar" ? "ar-u-nu-arab" : "en")
+        .format(Math.ceil(seconds)),
+    })
+    : null;
 }
 
 export function stageLabel(stage) {

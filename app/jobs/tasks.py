@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 from billiard.exceptions import SoftTimeLimitExceeded
@@ -271,6 +272,7 @@ def _record_terminal_evaluation(
             failure_code=error_code,
             failure_message=error_message,
             benchmark_id=request_data.get("benchmark_id"),
+            require_job=True,
         )
     except Exception as exc:
         logger.warning(
@@ -383,8 +385,10 @@ def _optional_checkpoint_append(
     bind=True,
     base=TrackedJobTask,
     name="genexam.ingest_document",
-    max_retries=2,
-    default_retry_delay=15,
+    max_retries=config.INGESTION_MAX_RETRIES,
+    default_retry_delay=config.TASK_RETRY_DELAY_SECONDS,
+    soft_time_limit=max(1, config.INGESTION_TIMEOUT_SECONDS - 10),
+    time_limit=config.INGESTION_TIMEOUT_SECONDS,
 )
 def ingest_document(self: Task, job_id: str) -> dict[str, Any]:
     started = time.perf_counter()
@@ -499,8 +503,8 @@ def ingest_document(self: Task, job_id: str) -> dict[str, Any]:
     bind=True,
     base=TrackedJobTask,
     name="genexam.generate_exam",
-    max_retries=1,
-    default_retry_delay=15,
+    max_retries=config.GENERATION_MAX_RETRIES,
+    default_retry_delay=config.TASK_RETRY_DELAY_SECONDS,
     soft_time_limit=max(1, config.GENERATION_TIMEOUT_SECONDS - 10),
     time_limit=config.GENERATION_TIMEOUT_SECONDS,
 )
@@ -536,6 +540,9 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
         )
         return {"job_id": job_id, "status": "failed"}
     set_job_context(job_id, str(document["id"]), exam_id=exam_id)
+    first_started = job.get("started_at")
+    elapsed = max(0.0, (datetime.now(timezone.utc) - first_started).total_seconds()) if first_started else 0.0
+    expires_at = time.monotonic() + config.GENERATION_TIMEOUT_SECONDS - elapsed
 
     try:
         repositories.update_job_progress(job_id, "analyzing_request", 5, claim_generation=claim_generation)
@@ -594,7 +601,10 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
                 request_fingerprint=fingerprint,
             )
         with _heartbeat(job_id, claim_generation):
-            with deadline(config.GENERATION_TIMEOUT_SECONDS, "Exam generation"):
+            remaining = expires_at - time.monotonic()
+            if remaining <= 0:
+                raise DeadlineExceeded("Exam generation deadline expired")
+            with deadline(remaining, "Exam generation"):
                 result = generate_exams(
                     str(document["id"]),
                     tasks,
@@ -765,6 +775,7 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
                 duration_ms=int((time.perf_counter() - started) * 1000),
                 outcomes=summarize_pipeline_outcomes(result),
                 benchmark_id=request_data.get("benchmark_id"),
+                require_job=True,
             )
         except Exception as exc:
             logger.warning("Evaluation telemetry was not saved | exam_id=%s | error=%s", exam_id, exc)
@@ -823,10 +834,14 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
             exc_info=True,
             extra={"event": "job_failed", "stage": "failed"},
         )
-        if self.request.retries < self.max_retries and _is_retryable_generation_error(exc):
+        if (
+            self.request.retries < self.max_retries
+            and _is_retryable_generation_error(exc)
+            and expires_at - time.monotonic() > config.TASK_RETRY_DELAY_SECONDS
+        ):
             repositories.retry_job(job_id, _error_code(exc), _public_error_message(exc, "Exam generation"), claim_generation=claim_generation)
             increment("genexam_jobs", type="exam_generation", status="retrying")
-            raise self.retry(exc=exc, countdown=15)
+            raise self.retry(exc=exc, countdown=config.TASK_RETRY_DELAY_SECONDS)
         repositories.fail_job(job_id, _error_code(exc), _public_error_message(exc, "Exam generation"), claim_generation=claim_generation)
         _record_terminal_evaluation(
             job_id, status="failed", error_code=_error_code(exc),
@@ -840,6 +855,9 @@ def generate_exam(self: Task, job_id: str) -> dict[str, Any]:
 @celery_app.task(name="genexam.cleanup_cancelled_document", ignore_result=True)
 def cleanup_cancelled_document(document_id: str, session_id: str) -> dict[str, int]:
     """Remove regenerable artifacts left by a cancelled ingestion job."""
+    document = repositories.get_document(document_id)
+    if document is None or document.get("user_id") is not None:
+        return {"files": 0, "chunks": 0}
     deleted_chunks = ChunkStore().delete_document(document_id)
     deleted_files = get_file_storage().delete_tree(
         f"sessions/{session_id}/documents/{document_id}"
@@ -862,6 +880,7 @@ def recover_stale_jobs() -> dict[str, int]:
             ingest_document.apply_async(args=[str(job["id"])], task_id=str(job["id"]))
         elif job["type"] == "exam_generation":
             generate_exam.apply_async(args=[str(job["id"])], task_id=str(job["id"]))
+        repositories.mark_job_dispatched(str(job["id"]))
     return {"requeued": len(stale)}
 
 
@@ -883,4 +902,15 @@ def dispatch_undispatched_jobs() -> dict[str, int]:
 
 @celery_app.task(name="genexam.cleanup_expired_data")
 def cleanup_expired_data() -> dict[str, Any]:
-    return run_cleanup()
+    from app.privacy_cleanup import expire_privacy_artifacts
+
+    return {**run_cleanup(), **expire_privacy_artifacts()}
+
+
+@celery_app.task(name="genexam.process_data_erasures")
+def process_data_erasures() -> int:
+    from app.api.data_lifecycle import process_clerk_erasure_intents
+    from app.privacy_cleanup import process_erasures
+
+    process_clerk_erasure_intents()
+    return process_erasures()

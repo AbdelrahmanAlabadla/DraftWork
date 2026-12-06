@@ -1,5 +1,5 @@
 import { state } from "./state.js";
-import { BASE } from "./api.js";
+import { BASE, readApiData } from "./api.js";
 import { authHeaders } from "./auth.js";
 import { localizedError, t } from "./i18n.js";
 
@@ -150,7 +150,7 @@ async function triggerDownload(path, filename, body = null) {
   if (!res.ok) {
     let detail = t("status.export_failed", { status: res.status });
     try {
-      const body = await res.json();
+      const body = await readApiData(res);
       if (body.detail) detail = localizedError(
         body.detail, "status.export_failed", { status: res.status }
       );

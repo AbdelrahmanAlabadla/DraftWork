@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 import re
@@ -18,11 +19,16 @@ from starlette.responses import JSONResponse
 from app import config
 from app import db
 from app.api.auth_routes import router as auth_router
+from app.api.clerk_webhooks import router as clerk_webhook_router
 from app.api.evaluation_routes import router as evaluation_router
 from app.api.job_routes import router as job_router
 from app.api.routes import router
+from app.api.rate_limit import RateLimitMiddleware
+from app.api.security_events import flush_periodically
+from app.api.security_headers import SecurityHeadersMiddleware
 from app.api.session_middleware import SessionMiddleware
 from app.logging_conf import configure_logging, get_logger, set_request_id
+from app.privacy import redact_paths
 from app.errors import AppError, ErrorCode, public_error_payload
 from app.metrics import increment, observe
 from app.exports.html_pdf import renderer as html_pdf_renderer
@@ -36,9 +42,13 @@ async def lifespan(_app: FastAPI):
     # The API delegates long-running processing to Celery workers.
     config.validate_runtime_config()
     db.open_pool(wait=True)
+    stop_security_flush = asyncio.Event()
+    security_flush = asyncio.create_task(flush_periodically(stop_security_flush))
     try:
         yield
     finally:
+        stop_security_flush.set()
+        await security_flush
         await html_pdf_renderer.close()
         db.close_pool()
 
@@ -53,13 +63,18 @@ app = FastAPI(
     telemetry={"logs": False},
 )
 
+app.add_middleware(RateLimitMiddleware, key_scope="account")
 app.add_middleware(SessionMiddleware)
+# IP backstops run before SessionMiddleware so unauthenticated endpoints and
+# expensive paths are capped before Clerk token verification or database work.
+app.add_middleware(RateLimitMiddleware, key_scope="ip")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(config.CORS_ALLOW_ORIGINS),
     allow_credentials=True,
     allow_methods=list(config.CORS_ALLOW_METHODS),
     allow_headers=list(config.CORS_ALLOW_HEADERS),
+    expose_headers=["Retry-After"],
 )
 if config.IS_PRODUCTION:
     app.add_middleware(HTTPSRedirectMiddleware)
@@ -68,6 +83,7 @@ if config.IS_PRODUCTION:
 app.include_router(router)
 app.include_router(job_router)
 app.include_router(auth_router)
+app.include_router(clerk_webhook_router)
 app.include_router(evaluation_router)
 
 # Serve the frontend (ES modules require http://, not file://).
@@ -87,7 +103,7 @@ async def request_logging(request: Request, call_next):
     supplied_request_id = request.headers.get("X-Request-ID", "")
     request_id = (
         supplied_request_id
-        if _REQUEST_ID_RE.fullmatch(supplied_request_id)
+        if not config.IS_PRODUCTION and _REQUEST_ID_RE.fullmatch(supplied_request_id)
         else str(uuid.uuid4())
     )
     set_request_id(request_id)
@@ -98,18 +114,22 @@ async def request_logging(request: Request, call_next):
         response = await call_next(request)
         elapsed = time.perf_counter() - start
         response.headers["X-Request-ID"] = request_id
-        if config.IS_PRODUCTION:
-            response.headers["Strict-Transport-Security"] = (
-                "max-age=31536000; includeSubDomains"
+        limited_endpoint = getattr(request.state, "rate_limit_endpoint", None)
+        if limited_endpoint is None:
+            get_logger("API").info(
+                "Request completed | method=%s | path=%s | status=%d | time=%.3fs",
+                request.method,
+                request.url.path,
+                response.status_code,
+                elapsed,
+                extra={
+                    "event": "http_request_completed",
+                    "operation": request.method,
+                    "status_code": response.status_code,
+                    "duration_ms": int(elapsed * 1000),
+                },
             )
-        get_logger("API").info(
-            "Request completed | method=%s | path=%s | status=%d | time=%.3fs",
-            request.method,
-            request.url.path,
-            response.status_code,
-            elapsed,
-        )
-        route_path = getattr(request.scope.get("route"), "path", request.url.path)
+        route_path = limited_endpoint or getattr(request.scope.get("route"), "path", request.url.path)
         increment(
             "genexam_http_requests",
             method=request.method,
@@ -145,11 +165,6 @@ async def request_logging(request: Request, call_next):
             path=request.url.path,
             status=500,
         )
-        headers = {"X-Request-ID": request_id}
-        if config.IS_PRODUCTION:
-            headers["Strict-Transport-Security"] = (
-                "max-age=31536000; includeSubDomains"
-            )
         return JSONResponse(
             status_code=500,
             content=public_error_payload(
@@ -158,7 +173,7 @@ async def request_logging(request: Request, call_next):
                 request_id,
                 retryable=True,
             ),
-            headers=headers,
+            headers={"X-Request-ID": request_id},
         )
     finally:
         set_request_id("-")
@@ -170,7 +185,7 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
         content=public_error_payload(
-            exc.code, exc.message, request_id, retryable=exc.retryable
+            exc.code, redact_paths(exc.message), request_id, retryable=exc.retryable
         ),
     )
 
@@ -178,7 +193,7 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
 @app.exception_handler(HTTPException)
 async def http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "-")
-    message = str(exc.detail)
+    message = redact_paths(str(exc.detail))
     path = request.url.path
     lowered = message.lower()
     if exc.status_code == 404 and "/jobs/" in path:
@@ -231,7 +246,14 @@ async def validation_error_handler(
                 "Request validation failed",
                 request_id,
             ),
-            "validation": jsonable_encoder(exc.errors()),
+            "validation": jsonable_encoder([
+                {
+                    "type": error["type"],
+                    "loc": [redact_paths(part) if isinstance(part, str) else part for part in error["loc"]],
+                    "msg": redact_paths(error["msg"]),
+                }
+                for error in exc.errors()
+            ]),
         },
     )
 
@@ -250,3 +272,7 @@ def root() -> dict[str, object]:
             "GET /health",
         ],
     }
+
+
+# Wrap the complete stack to cover Starlette-generated error responses too.
+application = SecurityHeadersMiddleware(app)

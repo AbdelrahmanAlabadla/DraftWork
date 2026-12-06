@@ -114,10 +114,15 @@ def test_registry_separates_parent_context_from_allowed_child_evidence():
         "parent_title": "Chapter 3 — Linear Equations",
         "chunk_title": "Substitution", "content": "Solve by substitution.",
     }], "batch_2")
-    assert "CATALOG BATCH: batch_2" in registry
-    assert "Evidence ID: child_12" in registry
-    assert "Parent title: Chapter 3 — Linear Equations" in registry
-    assert "Parent IDs are context only" in registry
+    data = json.loads(registry)
+    assert data["batch_id"] == "batch_2"
+    assert data["parent_ids_are_context_only"] is True
+    assert data["allowed_child_chunks"] == [{
+        "source_chunk_id": "child_12", "parent_id": "parent_3",
+        "section": "Chapter 3 \u2014 Linear Equations", "subsection": "Substitution",
+        "text": "Solve by substitution.",
+    }]
+
 
 
 def test_evidence_diagnostics_preserve_valid_task_and_sibling_variation():

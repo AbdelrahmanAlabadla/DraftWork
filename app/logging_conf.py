@@ -9,6 +9,8 @@ import traceback
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+from app.privacy import redact_paths
+
 # ---------------------------------------------------------------------------
 # Centralized logging configuration for the whole application.
 #
@@ -51,17 +53,25 @@ _URL_PASSWORD_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]*://[^:/\s]+:)([^@/\s]+)(@)
 
 
 class JsonFormatter(logging.Formatter):
+    def __init__(self, *, sensitive_diagnostics: bool = True) -> None:
+        super().__init__()
+        self.sensitive_diagnostics = sensitive_diagnostics
+
     def format(self, record: logging.LogRecord) -> str:
-        message = _SECRET_RE.sub(r"\1\2[REDACTED]", record.getMessage())
-        message = _URL_PASSWORD_RE.sub(r"\1[REDACTED]\3", message)
         payload: dict[str, object] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "level": record.levelname,
             "component": getattr(record, "component", record.name),
             "event": getattr(record, "event", "log"),
-            "message": message,
             "request_id": getattr(record, "request_id", "-"),
         }
+        if self.sensitive_diagnostics:
+            message = _SECRET_RE.sub(r"\1\2[REDACTED]", record.getMessage())
+            payload["message"] = redact_paths(_URL_PASSWORD_RE.sub(r"\1[REDACTED]\3", message))
+        else:
+            # Free-form messages can include source text, filenames, or provider
+            # response bodies. Keep a code location and structured fields instead.
+            payload["location"] = f"{record.module}:{record.lineno}"
         job_id = getattr(record, "job_id", "-")
         document_id = getattr(record, "document_id", "-")
         if job_id != "-":
@@ -74,23 +84,34 @@ class JsonFormatter(logging.Formatter):
             "agent_role", "provider_request_id", "retry_count",
             "error_category", "provider_error_code", "retry_after_seconds",
             "candidate_count", "context_component_chars", "approx_prompt_tokens",
+            "account_id_hash", "ip_id_hash", "rate_limit_scope", "rate_limit_rule",
+            "rate_limit_limit", "rate_limit_count", "rate_limit_decision", "rate_limit_suppressed",
         ):
             value = getattr(record, key, None)
-            if value is not None:
-                payload[key] = value
+            if value is not None and (self.sensitive_diagnostics or (
+                key not in {"provider_error_code", "provider_request_id"}
+                and isinstance(value, (str, int, float))
+                and (not isinstance(value, str) or re.fullmatch(r"[a-zA-Z0-9_.:/-]{1,80}", value))
+            )):
+                payload[key] = redact_paths(value) if isinstance(value, str) else value
+        if payload["event"] == "api_rate_limit_rejected":
+            payload["endpoint"] = record.endpoint
+            payload.setdefault("account_id_hash", None)
+            payload.setdefault("rate_limit_count", None)
         if record.exc_info:
             payload["exception_type"] = record.exc_info[0].__name__
+        if record.exc_info and self.sensitive_diagnostics:
             try:
                 exc_message = str(record.exc_info[1] or "")
                 trace = "".join(traceback.format_exception(*record.exc_info))
-                payload["exception_message"] = _URL_PASSWORD_RE.sub(
+                payload["exception_message"] = redact_paths(_URL_PASSWORD_RE.sub(
                     r"\1[REDACTED]\3",
                     _SECRET_RE.sub(r"\1\2[REDACTED]", exc_message),
-                )[:2000]
-                payload["traceback"] = _URL_PASSWORD_RE.sub(
+                ))[:2000]
+                payload["traceback"] = redact_paths(_URL_PASSWORD_RE.sub(
                     r"\1[REDACTED]\3",
                     _SECRET_RE.sub(r"\1\2[REDACTED]", trace),
-                )[-4000:]
+                ))[-4000:]
             except Exception:
                 # Logging must never raise while describing a failure.
                 pass
@@ -101,6 +122,8 @@ _configured = False
 
 
 def configure_logging(level: str | int = "INFO") -> None:
+    from app import config
+
     global _configured
     if _configured:
         return
@@ -115,11 +138,16 @@ def configure_logging(level: str | int = "INFO") -> None:
 
     handler = logging.StreamHandler(sys.stdout)
     handler.setLevel(numeric_level)
-    handler.setFormatter(JsonFormatter())
+    handler.setFormatter(JsonFormatter(sensitive_diagnostics=config.SENSITIVE_DIAGNOSTICS))
     handler.addFilter(RequestContextFilter())
 
     root.handlers.clear()
     root.addHandler(handler)
+    if not config.SENSITIVE_DIAGNOSTICS:
+        for name in ("uvicorn", "uvicorn.access", "celery", "celery.task"):
+            component = logging.getLogger(name)
+            component.handlers.clear()
+            component.propagate = True
     _configured = True
 
 
@@ -135,8 +163,7 @@ def set_request_id(request_id: str) -> None:
 def set_job_context(job_id: str, document_id: str = "-", exam_id: str | None = None) -> None:
     _JOB_ID_VAR.set(job_id)
     _DOCUMENT_ID_VAR.set(document_id)
-    if exam_id is not None:
-        _LLM_ATTRIBUTION_VAR.set({"exam_id": exam_id})
+    _LLM_ATTRIBUTION_VAR.set({"exam_id": exam_id} if exam_id is not None else {})
 
 
 def current_job_id() -> str | None:

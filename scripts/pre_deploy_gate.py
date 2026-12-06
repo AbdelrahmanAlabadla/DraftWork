@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 import time
@@ -54,7 +55,7 @@ SMOKE_TESTS = [
     "tests/test_graph_pipeline_integration.py::test_resume_router_keeps_durable_plan_and_partial_questions",
     "tests/test_pipeline_completion_and_versioned_repair.py::test_cancelled_job_schedules_no_validation_or_recovery_work",
 ]
-from scripts.deployment_output import run
+from scripts.deployment_output import read_identifier, run
 
 IMAGE_REPO = "genexam-worker"
 def source_fingerprint() -> str:
@@ -94,9 +95,9 @@ def smoke_tests(extra_tests: list[str] | None = None) -> None:
     require(result.returncode == 0, "production-path smoke tests failed")
 
 
-def build_candidate(fingerprint: str) -> str:
-    commit = run(["git", "rev-parse", "HEAD"]).stdout.strip() or "unknown"
-    tag = f"{IMAGE_REPO}:smoke-{fingerprint[:12]}"
+def build_candidate(fingerprint: str, tag: str | None = None) -> str:
+    commit = read_identifier(["git", "rev-parse", "HEAD"], r"[0-9a-f]{40}")
+    tag = tag or f"{IMAGE_REPO}:smoke-{fingerprint[:12]}"
     result = run([
         "docker", "build",
         "--build-arg", f"GIT_COMMIT={commit}",
@@ -108,19 +109,23 @@ def build_candidate(fingerprint: str) -> str:
 
 
 def verify_image(tag: str, fingerprint: str) -> None:
+    require(re.fullmatch(r"[0-9a-f]{64}", fingerprint) is not None,
+            "expected source fingerprint is not a SHA-256 digest")
     probe = (
-        "import os; "
-        "print(os.environ.get('APP_SOURCE_FINGERPRINT','')); "
+        "import os, sys\n"
+        "if os.environ.get('APP_SOURCE_FINGERPRINT') != sys.stdin.read():\n"
+        "    sys.exit(78)\n"
         "import app.online.validator, app.online.validation.orchestrator, "
         "app.online.validation.recovery, app.online.independent_recovery, "
         "app.online.graph, app.jobs.celery_app"
     )
-    result = run(["docker", "run", "--rm", "--entrypoint", "python", tag, "-c", probe])
-    require(result.returncode == 0, "candidate image import probe failed")
-    require(
-        fingerprint in result.stdout.splitlines(),
-        "candidate image source fingerprint does not match tested source",
+    result = run(
+        ["docker", "run", "--rm", "--network", "none", "-i", "--entrypoint", "python", tag, "-c", probe],
+        input_text=fingerprint, show_output=False, timeout=45,
     )
+    require(result.returncode != 78, "candidate image source fingerprint does not match tested source")
+    require(result.returncode == 0, "candidate image verification container failed")
+    print("Candidate image fingerprint and imports verified")
 
 
 def verify_candidate_worker(tag: str, fingerprint: str) -> None:
@@ -129,13 +134,14 @@ def verify_candidate_worker(tag: str, fingerprint: str) -> None:
     network = f"genexam-smoke-{nonce}"
     queue = f"smoke-{nonce}"
     broker = f"{name}-redis"
-    image = run(["docker", "inspect", "--format", "{{.Image}}", "genexam-redis"])
-    require(image.returncode == 0, "local Redis image is unavailable")
+    image = read_identifier(
+        ["docker", "inspect", "--format", "{{.Image}}", "genexam-redis"], r"sha256:[0-9a-f]{64}",
+    )
     started = run(["docker", "network", "create", "--internal", network])
     require(started.returncode == 0, "cannot create isolated candidate network")
     try:
         redis = run(["docker", "run", "-d", "--name", broker, "--network", network,
-                     image.stdout.strip()])
+                     image])
         require(redis.returncode == 0, "cannot start isolated smoke broker")
         common = ["--network", network, "-e", "APP_ENV=test", "-e",
                   f"CELERY_BROKER_URL=redis://{broker}:6379/0",
@@ -170,6 +176,8 @@ def main() -> int:
     parser.add_argument("--tests-only", action="store_true")
     parser.add_argument("--static-only", action="store_true")
     parser.add_argument("--skip-image", action="store_true")
+    parser.add_argument("--build-verified-image", metavar="TAG",
+                        help="Build and verify an image after the offline suite in CI")
     parser.add_argument(
         "--extra-test", action="append", default=[],
         help="Additional test node (used only to verify the gate itself).",
@@ -177,6 +185,12 @@ def main() -> int:
     args = parser.parse_args()
     if shutil.which("docker") is None:
         raise SystemExit("GATE FAILED: docker is required")
+    if args.build_verified_image:
+        if args.tests_only or args.static_only or args.skip_image or args.extra_test:
+            parser.error("--build-verified-image is a standalone action")
+        fingerprint = source_fingerprint()
+        verify_image(build_candidate(fingerprint, args.build_verified_image), fingerprint)
+        return 0
     static_checks()
     if args.static_only:
         print("GATE PASS (static only)")

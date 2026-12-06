@@ -72,6 +72,29 @@ def _structure(document_id: str, suffix: str):
     }
 
 
+def test_queue_recovery_revisits_unclaimed_dispatch_and_retry(monkeypatch):
+    from app import config
+
+    monkeypatch.setattr(config, "CELERY_VISIBILITY_TIMEOUT_SECONDS", 60)
+    ids = [_seed_job()[2] for _ in range(3)]
+    for job_id in ids:
+        repositories.mark_job_dispatched(job_id)
+    with db.connection() as conn:
+        conn.execute(
+            "UPDATE jobs SET updated_at=NOW()-interval '61 seconds' WHERE id=ANY(%s::uuid[])",
+            (ids[:2],),
+        )
+        conn.execute("UPDATE jobs SET status='retrying', stage='retrying' WHERE id=%s", (ids[1],))
+        conn.commit()
+    due = {str(job["id"]) for job in repositories.undispatched_jobs()}
+    assert set(ids[:2]) <= due
+    assert ids[2] not in due
+    repositories.mark_job_dispatched(ids[1])
+    assert ids[1] not in {str(job["id"]) for job in repositories.undispatched_jobs()}
+    assert repositories.claim_job(ids[0], "first-worker") is not None
+    assert repositories.claim_job(ids[0], "duplicate-delivery-worker") is None
+
+
 def test_stale_worker_is_fenced_after_repeated_takeovers():
     _session, _document, job_id, exam_id = _seed_job()
     current = repositories.claim_job(job_id, "worker-a")

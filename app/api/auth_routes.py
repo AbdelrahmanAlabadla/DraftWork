@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict
 from typing import Literal
 
-from app import config
-from app.api import repositories
+from app import config, db
+from app.api import repositories, security_events
+from app.api.data_lifecycle import ErasureConflict, request_erasure
 from app.api.account_legal import account_status, record_confirmation
 from app.api.session_middleware import require_session_id, require_user_id
+from app.privacy import public_processing_metadata
 
 router = APIRouter(prefix="/api/v1", tags=["authentication"])
 
@@ -65,6 +67,38 @@ def logout(request: Request, _user_id: str = Depends(require_user_id)) -> dict[s
     return {"status": "signed_out"}
 
 
+@router.post("/auth/session/reset", status_code=204)
+def reset_work_session(request: Request) -> Response:
+    """Clean up the work session after Clerk has already signed out."""
+    url = request.url
+    host = url.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 443 if url.scheme == "https" else 80
+    port = f":{url.port}" if url.port is not None and url.port != default_port else ""
+    expected_origin = f"{url.scheme}://{host}{port}"
+    if (
+        request.headers.getlist("origin") != [expected_origin]
+        or request.headers.getlist("sec-fetch-site") not in ([], ["same-origin"])
+    ):
+        security_events.record(request, "origin_rejected")
+        return Response(status_code=403, headers={"Cache-Control": "no-store"})
+
+    token = request.cookies.get(config.SESSION_COOKIE_NAME)
+    if token:
+        try:
+            repositories.revoke_session_by_token_hash(repositories.hash_session_token(token))
+        except db.DatabaseUnavailable as exc:
+            raise HTTPException(503, detail="Database unavailable") from exc
+
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.delete_cookie(
+        config.SESSION_COOKIE_NAME, path="/", secure=config.SESSION_COOKIE_SECURE,
+        httponly=True, samesite=config.SESSION_COOKIE_SAMESITE,
+    )
+    return response
+
+
 @router.get("/me")
 def me(user_id: str = Depends(require_user_id)) -> dict:
     user = repositories.get_user(user_id)
@@ -80,6 +114,21 @@ def me(user_id: str = Depends(require_user_id)) -> dict:
     }
 
 
+@router.delete("/me", status_code=202)
+def erase_account(response: Response, user_id: str = Depends(require_user_id)) -> dict[str, str]:
+    try:
+        request_erasure(user_id, "account")
+    except ErasureConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except repositories.ResourceNotFound as exc:
+        raise HTTPException(404, detail="Account not found") from exc
+    response.delete_cookie(
+        config.SESSION_COOKIE_NAME, path="/", secure=config.SESSION_COOKIE_SECURE,
+        httponly=True, samesite=config.SESSION_COOKIE_SAMESITE,
+    )
+    return {"status": "deletion_accepted"}
+
+
 @router.get("/me/exams")
 def my_exams(user_id: str = Depends(require_user_id)) -> dict[str, list[dict]]:
-    return {"exams": repositories.list_exams_for_user(user_id)}
+    return {"exams": public_processing_metadata(repositories.list_exams_for_user(user_id))}

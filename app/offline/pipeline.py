@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from app import config
 from app.language import detect_language
 from app.logging_conf import get_logger, set_request_id
 from app.offline.chunk_report import save_chunk_report
@@ -73,7 +74,8 @@ def run_pipeline(
 
     cached = load_processed_document(content_sha256)
     if cached is not None:
-        checkpoint("reusing_processed_document")
+        checkpoint()
+        processed_key = cached.get("processed_document_key") or processed_key
         t0 = time.perf_counter()
         chunks = materialize_for_document(cached["structure"], document_id)
         children = chunks.get("children") or []
@@ -120,7 +122,8 @@ def run_pipeline(
 
         # --- Stage 1a: Exact raw parse dump (for inspection) -----------------
         t0 = time.perf_counter()
-        save_parse_dump(document_id, raw_pages)
+        if config.SENSITIVE_DIAGNOSTICS:
+            save_parse_dump(document_id, raw_pages)
         timings["parse_dump"] = time.perf_counter() - t0
 
         # --- Stage 2: Clean & normalize for chunk generation ------------------
@@ -192,12 +195,12 @@ def run_pipeline(
 
         # --- Stage 3b: Chunking evaluation report ----------------------------
         t0 = time.perf_counter()
-        chunk_report_path = save_chunk_report(document_id, chunks)
+        chunk_report_path = save_chunk_report(document_id, chunks) if config.SENSITIVE_DIAGNOSTICS else ""
         timings["chunk_report"] = time.perf_counter() - t0
 
         # --- Stage 3c: Chunking dump copy (for inspection) --------------------
         t0 = time.perf_counter()
-        chunk_dump_path = save_chunk_dump(document_id, chunk_report_path)
+        chunk_dump_path = save_chunk_dump(document_id, chunk_report_path) if chunk_report_path else ""
         timings["chunk_dump"] = time.perf_counter() - t0
 
         save_processed_document(

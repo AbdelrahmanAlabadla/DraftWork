@@ -55,8 +55,10 @@ The full gate:
    `Dockerfile`.
 4. Builds `genexam-worker:smoke-<fingerprint>` with the fingerprint and git
    commit embedded.
-5. Starts that candidate image and verifies its `APP_SOURCE_FINGERPRINT`
-   matches the tested source.
+5. Starts that candidate image with networking disabled. It compares
+   `APP_SOURCE_FINGERPRINT` against the expected SHA-256 inside the container.
+   The release gate reads the exit status, so log redaction cannot change
+   the comparison.
 6. Starts an isolated candidate Celery worker on queue `smoke-<uuid>` (no beat,
    solo pool), waits for its health check, then removes it. The production
    worker is never touched.
@@ -77,7 +79,7 @@ running container after promotion.
 
 ## CI and coordinated releases
 
-GitHub Actions runs the offline suite, migrates a temporary database, builds the production image, and runs dependency and secret scans. Azure deployment is manual. For a local release, use the coordinated deployment path in `scripts/deploy_worker.py` to gate submissions, drain jobs, verify a backup, apply migrations, test candidate services, and verify promotion. A direct Compose build or restart bypasses those release checks.
+GitHub Actions runs the offline suite, migrates a temporary database, builds the production image, and runs dependency and secret scans. The production image build uses `python scripts/pre_deploy_gate.py --build-verified-image genexam:ci` to embed the source fingerprint and run the same verification as the local gate. Use that command with the release tag when preparing a production image after tests pass. Azure deployment is manual. For a local release, use the coordinated deployment path in `scripts/deploy_worker.py` to gate submissions, drain jobs, verify a backup, apply migrations, test candidate services, and verify promotion. A direct Compose build or restart bypasses those release steps. The regular API and worker container commands check the database against their bundled Alembic heads before starting, so a direct restart with a mismatched schema fails at startup. The manual migration service remains explicitly invoked and the startup check does not apply migrations.
 
 Production requires `OPENROUTER_API_KEY` for document embeddings. Keep it in the deployed secrets configuration. The default embedder uses 64 texts per request and up to 20 concurrent requests per worker process.
 

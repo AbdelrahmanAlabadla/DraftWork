@@ -344,6 +344,50 @@ def test_live_equation_failure_synchronizes_certificate(monkeypatch):
     assert "x = 7" not in repaired["solution_steps"]
 
 
+def test_solution_route_synchronizes_certificate_even_with_no_reported_dependencies():
+    from app.online.multi_repair import build_repair_route
+
+    issue = _issue("quantitative", "incorrect_calculation", ["solution_steps"])
+    route = build_repair_route("equation", _verdict(issue))
+    assert len(route["steps"]) == 1
+    assert set(route["steps"][0].fields) == {"solution_steps", "final_answer", "solution_certificate"}
+
+
+def test_repair_certificate_matches_complete_answer_and_refreshed_givens():
+    from app.online.multi_repair import _stale_dependent_error
+
+    before = {
+        "equation": r"x \leq 4",
+        "solution_steps": ["Check the upper bound."],
+        "final_answer": "x = 4",
+        "solution_certificate": _cert("x = 4"),
+    }
+    after = {**before, "equation": r"x \geq 4"}
+    assert _stale_dependent_error("equation", before, after)
+    updated = {**_cert(r"\(x=4\)"), "important_givens": [r"x \geq 4"]}
+    assert _stale_dependent_error("equation", before, {**after, "solution_certificate": updated}) is None
+    for wrong in ("x = 14", "x = 4 or x = 9"):
+        assert _stale_dependent_error("equation", before, {**after, "solution_certificate": _cert(wrong)})
+    stale_step = {**updated, "calculation_steps": before["solution_steps"]}
+    assert _stale_dependent_error("equation", before, {
+        **after, "solution_steps": ["Check the lower bound."], "solution_certificate": stale_step,
+    })
+
+
+def test_objective_repair_rejects_old_certificate_after_keyed_mathematics_changes():
+    from app.online.multi_repair import _stale_dependent_error
+
+    mcq = {
+        "question": "Solve x + 1 = 5", "correct_answer": "A", "options": {"A": "4", "B": "7"},
+        "solution_certificate": {**_cert("4"), "matching_correct_option": "A"},
+    }
+    assert _stale_dependent_error("mcq", mcq, {**mcq, "options": {"A": "5", "B": "7"}})
+    assert _stale_dependent_error("mcq", mcq, {**mcq, "options": {"A": "4", "B": "8"}}) is None
+
+    tf = {"statement": "3 + 1 = 4", "answer": True, "solution_certificate": _cert("True")}
+    assert _stale_dependent_error("true_false", tf, {**tf, "statement": "4 + 1 = 5"})
+
+
 def test_live_word_problem_failure_synchronizes_steps_and_certificate(monkeypatch):
     question = {
         "question_id": "q1", "slot_id": "s1",

@@ -279,11 +279,11 @@ def test_plan_followed_fills_each_planned_slot(monkeypatch):
     p = client.calls[0]["prompt"]
     assert p.index("FULL SOURCE CONTENT HERE") < p.index("## Question Plan")
     assert "concept one" in p
-    assert "relationship=Newton's second law" in p
-    assert "target=acceleration" in p
-    assert "reasoning_mode=calculation" in p
-    assert "difficulty=medium" in p
-    assert "slot_id=m1_mcq_1" in p
+    assert "relationship=\"Newton's second law\"" in p
+    assert "target=\"acceleration\"" in p
+    assert "reasoning_mode=\"calculation\"" in p
+    assert "difficulty=\"medium\"" in p
+    assert "slot_id=\"m1_mcq_1\"" in p
 
 
 def test_missing_concepts_not_free_filled(monkeypatch):

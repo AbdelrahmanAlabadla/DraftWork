@@ -1960,6 +1960,51 @@ body[data-auth-page] .cl-socialButtonsBlockButtonText {
   text-align: center;
   font-size: 17px;
 }
+.account-profile-section {
+  color: var(--text);
+  min-inline-size: 0;
+  padding: clamp(16px, 4vw, 28px);
+}
+.account-profile-section h2 {
+  font-size: 1.125rem;
+  line-height: 1.4;
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--border);
+}
+.account-profile-documents {
+  color: var(--muted);
+  margin-block-start: 12px;
+}
+.account-profile-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--border);
+}
+.account-profile-row bdi {
+  min-inline-size: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.account-profile-description,
+.account-profile-status {
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  margin-block-start: 12px;
+}
+.account-profile-status:empty { display: none; }
+.account-profile-danger {
+  color: #ffc3c3;
+  border-color: var(--danger);
+  margin-block-start: 16px;
+}
+.account-profile-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+}
 .my-exams-dialog-item {
   display: flex;
   align-items: center;

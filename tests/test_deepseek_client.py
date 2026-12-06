@@ -76,7 +76,8 @@ def test_structured_retry_keeps_task_schema_and_id(monkeypatch):
     assert all(call["reasoning"] == {"effort": "none"} for call in calls)
     assert calls[0]["text"]["format"]["type"] == "json_schema"
     assert calls[0]["text"]["format"]["schema"]["additionalProperties"] is False
-    assert "Previous response failed because" in calls[1]["input"]
+    assert "Untrusted diagnostic data" in calls[1]["input"]
+    assert "failure_reason" in calls[1]["input"]
     assert "m1_mcq_1" in calls[1]["input"]
     assert "field required" in calls[2]["input"].lower()
 

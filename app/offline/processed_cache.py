@@ -12,6 +12,13 @@ from typing import Any
 
 from app import config
 
+# The previous title implementation used the same data contract. Accept only
+# its exact LF/CRLF fingerprints and require all other versions to match.
+_LEGACY_TITLE_HASHES = (
+    "fd715ff95575eb4a14017123a7a6e0bf5e3557b99514f28c1288eb6cd6188381",
+    "380475f4a3226f2fc70806e0a8a4a855b68401d37ddb4dc831a616008a762d38",
+)
+
 
 def _json_native(value: Any) -> Any:
     """Recursively convert array-library containers and scalars for JSON."""
@@ -65,9 +72,9 @@ def processing_versions() -> dict[str, str]:
     }
 
 
-def processed_document_key(sha256: str) -> str:
+def processed_document_key(sha256: str, *, versions: dict[str, str] | None = None) -> str:
     material = json.dumps(
-        {"file_sha256": sha256.lower(), "versions": processing_versions()},
+        {"file_sha256": sha256.lower(), "versions": versions if versions is not None else processing_versions()},
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -79,21 +86,16 @@ def _cache_path(key: str) -> Path:
 
 
 def load_processed_document(sha256: str) -> dict[str, Any] | None:
-    key = processed_document_key(sha256)
-    path = _cache_path(key)
-    if not path.exists():
-        return None
-    try:
-        with gzip.open(path, "rt", encoding="utf-8") as stream:
-            payload = json.load(stream)
-    except (OSError, ValueError, TypeError):
-        return None
-    if (
-        payload.get("processed_document_key") != key
-        or payload.get("file_sha256") != sha256.lower()
-        or payload.get("processing_versions") != processing_versions()
-        or not isinstance(payload.get("structure"), dict)
-    ):
+    current = processing_versions()
+    versions = [current, *({**current, "title_generator_code_sha256": digest}
+                           for digest in _LEGACY_TITLE_HASHES)]
+    for version in versions:
+        key = processed_document_key(sha256, versions=version)
+        payload = load_processed_document_by_key(key, require_current_versions=False)
+        if (payload and payload.get("file_sha256") == sha256.lower()
+                and payload.get("processing_versions") == version):
+            break
+    else:
         return None
     for embedding in payload.get("embeddings") or []:
         sparse = embedding.get("sparse") if isinstance(embedding, dict) else None
@@ -117,9 +119,16 @@ def load_processed_document_by_key(
     if (
         payload.get("processed_document_key") != str(key)
         or not isinstance(payload.get("structure"), dict)
-        or (require_current_versions and payload.get("processing_versions") != processing_versions())
     ):
         return None
+    if require_current_versions:
+        current = processing_versions()
+        versions = payload.get("processing_versions")
+        if versions != current and not any(
+            versions == {**current, "title_generator_code_sha256": digest}
+            for digest in _LEGACY_TITLE_HASHES
+        ):
+            return None
     return payload
 
 

@@ -8,6 +8,7 @@ import {
   errorState,
   kpi,
   loadingState,
+  markup,
   mountHeader,
   notice,
   panel,
@@ -32,6 +33,7 @@ import {
 const params = new URLSearchParams(window.location.search);
 const initialBenchmark = params.get("benchmark_id") || "";
 const initialCompare = (params.get("compare") || "").split(",").filter(Boolean);
+const DIFFICULTIES = ["easy", "medium", "hard", "mix"];
 
 const DEFAULTS = {
   mcq: 10,
@@ -77,12 +79,18 @@ const state = {
 /* --------------------------------------------------------------- helpers */
 
 function limits() {
-  return state.options?.limits || {
+  const defaults = {
     max_questions: 150,
     max_models: 4,
     max_repeats: 10,
     max_child_ids: 1000,
   };
+  const configured = state.options?.limits;
+  return Object.fromEntries(Object.entries(defaults).map(([key, fallback]) => {
+    const value = configured?.[key];
+    const ceiling = key === "max_models" ? 4 : key === "max_repeats" ? 25 : Infinity;
+    return [key, Number.isSafeInteger(value) && value > 0 && value <= ceiling ? value : fallback];
+  }));
 }
 
 function selectedDocument() {
@@ -144,7 +152,7 @@ function metricValue(sectionName, metric, value) {
 }
 
 function signedDelta(metric, delta) {
-  if (delta === null || delta === undefined) return `<span class="delta-flat">—</span>`;
+  if (delta === null || delta === undefined) return markup`<span class="delta-flat">—</span>`;
   const tone = delta > 0 ? "delta-up" : delta < 0 ? "delta-down" : "delta-flat";
   const prefix = delta > 0 ? "+" : "";
   let formatted;
@@ -157,7 +165,7 @@ function signedDelta(metric, delta) {
   } else {
     formatted = `${prefix}${num(delta)}`;
   }
-  return `<span class="${tone}">${formatted}</span>`;
+  return markup`<span class="${tone}">${formatted}</span>`;
 }
 
 /* ------------------------------------------------------------ rendering */
@@ -349,13 +357,10 @@ function renderForm() {
             </select>
           </label>
           <label class="field"><span>Difficulty</span>
-            <select class="select" id="benchDifficulty">
-              ${(state.options?.difficulties || ["easy", "medium", "hard", "mix"]).map((value) => `
-                <option value="${value}" ${state.config.difficulty === value ? "selected" : ""}>${labelize(value)}</option>`).join("")}
-            </select>
+            <select class="select" id="benchDifficulty"></select>
           </label>
           <label class="field"><span>Repeated runs</span>
-            <input class="input" id="benchRepeats" type="number" min="1" max="${limits().max_repeats}" value="${state.config.repeats}" />
+            <input class="input" id="benchRepeats" type="number" min="1" />
           </label>
           <label class="checkbox" style="align-self:end;padding-bottom:6px">
             <input type="checkbox" id="benchStop" ${state.config.stop_on_failure ? "checked" : ""} />
@@ -432,10 +437,10 @@ function renderList() {
 
 function failedSlotsTable(summary) {
   const rows = (summary.failed_slots || []).map((slot) => [
-    `<span class="mono">${escapeHtml(slot.slot_id)}</span>`,
-    escapeHtml(labelize(slot.question_type || "unknown")),
-    escapeHtml(labelize(slot.failure_stage || "unknown")),
-    `<span class="badge bad">${escapeHtml(slot.failure_code || "unspecified_failure")}</span>`,
+    markup`<span class="mono">${slot.slot_id}</span>`,
+    labelize(slot.question_type || "unknown"),
+    labelize(slot.failure_stage || "unknown"),
+    markup`<span class="badge bad">${slot.failure_code || "unspecified_failure"}</span>`,
     num(slot.repair_attempts),
   ]);
   return table(
@@ -471,7 +476,7 @@ function renderDetail() {
         ${active ? `<button class="btn danger" type="button" id="cancelBenchmark">Cancel benchmark</button>` : ""}
       </div>
     </div>
-    ${detail.error_message ? notice(escapeHtml(detail.error_message), "bad") : ""}
+    ${detail.error_message ? notice(detail.error_message, "bad") : ""}
     ${active ? `
       <div class="card panel mt12">
         <div class="panel-head"><div><h3>Execution progress</h3><p>Run ${num(progress.current_run)} of ${num(progress.total)} · ${escapeHtml(progress.current_status || "queued")}</p></div></div>
@@ -505,9 +510,9 @@ function renderDetail() {
     (detail.runs || []).map((run) => {
       const runCalls = Number(run.llm?.calls || 0);
       return [
-        `<span class="strong">${num(run.run_index)}</span>`,
+        markup`<span class="strong">${num(run.run_index)}</span>`,
         statusBadge(run.status),
-        `<span class="mono">${escapeHtml(run.job_status || "—")}${run.job_stage ? ` / ${escapeHtml(run.job_stage)}` : ""}</span>`,
+        markup`<span class="mono">${run.job_status || "—"}${run.job_stage ? ` / ${run.job_stage}` : ""}</span>`,
         num(run.requested),
         num(run.generated),
         num(run.final_valid),
@@ -515,7 +520,7 @@ function renderDetail() {
         money(run.llm?.estimated_cost_usd),
         runCalls ? `${num(runCalls)} (${num(run.llm?.failed_calls)} failed)` : "—",
         duration(run.duration_ms),
-        run.error_message ? `<span class="bad">${escapeHtml(run.error_message)}</span>` : "—",
+        run.error_message ? markup`<span class="bad">${run.error_message}</span>` : "—",
       ];
     }),
     { empty: "No runs recorded yet.", minWidth: "900px" },
@@ -568,7 +573,7 @@ function renderCompare() {
       };
     });
     return [
-      `<span class="muted">${escapeHtml(metric.label)}</span>`,
+      markup`<span class="muted">${metric.label}</span>`,
       metricValue(metric.section, metric.metric, metric.base),
       ...cells.map((cell) => metricValue(metric.section, metric.metric, cell.value)),
       ...cells.map((cell) => signedDelta(metric.metric, cell.delta)),
@@ -588,7 +593,7 @@ function renderCompare() {
     </div>
     ${nonComparable.length
       ? nonComparable.map((comparison) => notice(
-        `<strong>${escapeHtml(comparison.label)} is not directly comparable:</strong> ${escapeHtml(comparison.differences.join("; "))}. Deltas are still shown for reference.`,
+        markup`<strong>${comparison.label} is not directly comparable:</strong> ${comparison.differences.join("; ")}. Deltas are still shown for reference.`,
         "warn",
       )).join("")
       : notice("All selected benchmarks use equivalent generation configurations.", "")}
@@ -683,11 +688,20 @@ const scheduleEstimate = debounce(() => {
 
 function schedulePoll() {
   if (state.poll) window.clearTimeout(state.poll);
-  if (state.view === "detail" && state.detail && ["queued", "running"].includes(state.detail.status)) {
-    state.poll = window.setTimeout(() => {
-      loadDetail().catch(() => {});
-    }, 5000);
-  }
+  const detail = state.detail;
+  if (state.view !== "detail" || !detail || !["queued", "running"].includes(detail.status)) return;
+  state.poll = window.setTimeout(async () => {
+    if (state.view !== "detail" || state.detail !== detail) return;
+    try {
+      const updated = await apiPost(`/benchmarks/${encodeURIComponent(detail.benchmark_id)}/advance`);
+      if (state.view !== "detail" || state.detail !== detail) return;
+      state.detail = updated;
+      render();
+      schedulePoll();
+    } catch (error) {
+      if (error.retryable && state.view === "detail" && state.detail === detail) schedulePoll();
+    }
+  }, 5000);
 }
 
 async function submitBenchmark() {
@@ -717,6 +731,7 @@ async function cancelBenchmark() {
   try {
     state.detail = await apiPost(`/benchmarks/${encodeURIComponent(state.detail.benchmark_id)}/cancel`);
     render();
+    schedulePoll();
   } catch (error) {
     state.error = error;
     render();
@@ -765,6 +780,25 @@ function bindFormEvents() {
   const difficulty = document.getElementById("benchDifficulty");
   const repeats = document.getElementById("benchRepeats");
   const stop = document.getElementById("benchStop");
+  if (difficulty) {
+    const allowed = state.options?.difficulties;
+    const choices = Array.isArray(allowed) ? [...new Set(allowed.filter(value => DIFFICULTIES.includes(value)))] : [];
+    for (const value of choices.length ? choices : DIFFICULTIES) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = labelize(value);
+      difficulty.append(option);
+    }
+    if ([...difficulty.options].some(option => option.value === state.config.difficulty)) {
+      difficulty.value = state.config.difficulty;
+    }
+    state.config.difficulty = difficulty.value;
+  }
+  if (repeats) {
+    repeats.max = String(limits().max_repeats);
+    state.config.repeats = Math.min(Number(repeats.max), state.config.repeats);
+    repeats.value = String(state.config.repeats);
+  }
   label?.addEventListener("input", () => {
     state.config.label = label.value;
     state.submitKey = null;

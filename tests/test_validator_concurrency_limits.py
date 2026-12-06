@@ -67,8 +67,8 @@ def test_mocked_validator_scheduler_limit_mapping_and_failure_isolation(
     assert errors == {17: "TimeoutError", 43: "TimeoutError"}
 
 
-def test_validator_stays_thirty_while_recovery_job_ceiling_is_fifty():
-    assert scheduler.config.MAX_PARALLEL_VALIDATOR_CALLS == 30
+def test_validator_and_recovery_job_ceilings_are_fifty():
+    assert scheduler.config.MAX_PARALLEL_VALIDATOR_CALLS == 50
     assert scheduler.config.LLM_JOB_CONCURRENCY_LIMIT == 50
     assert scheduler.config.MAX_PARALLEL_RECOVERY_DECISION_CALLS == 50
     assert scheduler.config.VALIDATOR_BATCH_SIZE == 4

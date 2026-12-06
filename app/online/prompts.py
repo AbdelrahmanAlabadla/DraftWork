@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+import re
 
 from typing import Any
 
+from app.config import PLANNER_CONTEXT_TOKENS
 from app.language import source_notation
+from app.llm.prompt_data import chunk_evidence, prompt_json
 from app.online.unit_policy import unit_policy_for
 
 SYSTEM_PROMPT = (
@@ -904,6 +907,7 @@ def build_planner_prompt(
     planner_context: str,
     difficulty: str = "mix",
     language: str = "en",
+    source_chunks: list[dict] | None = None,
 ) -> tuple[str, str]:
     """Return (system_prompt, user_prompt) for the one planning call (all models)."""
     task_lines = "\n".join(f"  - {count} {qtype}" for qtype, count in tasks)
@@ -917,6 +921,19 @@ def build_planner_prompt(
         "ALL generated content", "the 'topic', 'concept', and 'idea_to_test' values"
     ).replace("field VALUES must be written in", "values must be written in") \
         if language != "en" else ""
+    evidence = []
+    remaining = PLANNER_CONTEXT_TOKENS
+    for record in chunk_evidence(source_chunks or []):
+        if remaining <= 0:
+            break
+        remaining -= len(f"{record['section']} {record['subsection']}".split()) + 1
+        text = str(record["text"] or "")
+        words = list(re.finditer(r"\S+", text))
+        if len(words) > max(remaining, 0):
+            record["text"] = text[:words[max(remaining, 0)].start()]
+        evidence.append(record)
+        remaining -= len(words)
+    source = prompt_json(evidence if source_chunks else {"legacy_context": planner_context})
     user_prompt = (
         f"Plan exam questions for {num_models} exam model(s) generated from the same "
         f"selected source content.\n\n"
@@ -932,7 +949,7 @@ def build_planner_prompt(
         "medium, and hard as evenly as the slot count permits. Difficulty must describe "
         "reasoning depth and scaffolding, not wording length or larger numbers.\n\n"
 
-        f"## Selected source content (titles + full selected context)\n{planner_context}\n\n"
+        f"## Selected source content (titles + full selected context)\n{source}\n\n"
 
         f"Produce a plan for EVERY exam model. Each model's plan must contain the requested "
         f"per-type counts unless a structured planning issue reports a grounded shortfall. "
@@ -1012,7 +1029,7 @@ def build_prompt(
     )
     source_context = (
         "Authorized evidence is listed once in the Evidence Registry below."
-        if isolated_entries else context
+        if isolated_entries else prompt_json({"legacy_context": context})
     )
     user_prompt = (
         f"Create exactly {count} {type_name} exam question(s).\n\n"
@@ -1055,7 +1072,7 @@ def build_prompt(
 
 
 def _json_value(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    return prompt_json(value)
 
 
 _RECOVERY_FAILURE_REASON_MAX_CHARS = 2000
@@ -1136,18 +1153,18 @@ def _format_fitb_item(index: int, item: dict[str, Any]) -> str:
     basis are the assessment specification. Task-family operation/target/idea
     fields are not a second FITB prompt and must not widen or narrow the clue.
     """
-    tokens: list[str] = [f"slot_id={item.get('slot_id', '')}"]
+    tokens: list[str] = [f"slot_id={_json_value(item.get('slot_id', ''))}"]
     for key in ("fitb_entry_id", "source_chunk_id"):
         value = item.get(key)
         if value not in (None, ""):
-            tokens.append(f"{key}={value}")
-    tokens.append(f"support_chunk_ids={item.get('support_chunk_ids', [])}")
-    tokens.append(f"fitb_answer={item.get('fitb_answer')}")
-    tokens.append(f"clue_basis={item.get('clue_basis')}")
+            tokens.append(f"{key}={_json_value(value)}")
+    tokens.append(f"support_chunk_ids={_json_value(item.get('support_chunk_ids', []))}")
+    tokens.append(f"fitb_answer={_json_value(item.get('fitb_answer'))}")
+    tokens.append(f"clue_basis={_json_value(item.get('clue_basis'))}")
     tokens.append("fitb_contract=Use only the fixed answer, clue_basis, and assigned evidence. "
                   "The clue must uniquely describe the fixed answer and no shared-bank distractor.")
-    tokens.append(f"difficulty={item.get('difficulty', '')}")
-    tokens.append(f"actual_difficulty={item.get('actual_difficulty', item.get('difficulty', ''))}")
+    tokens.append(f"difficulty={_json_value(item.get('difficulty', ''))}")
+    tokens.append(f"actual_difficulty={_json_value(item.get('actual_difficulty', item.get('difficulty', '')))}")
     if item.get("task_reused"):
         tokens.append("task_reused=True")
     if item.get("fitb_entry_reused"):
@@ -1164,7 +1181,7 @@ def _format_fitb_item(index: int, item: dict[str, Any]) -> str:
         "suggested_assessment_angle",
     ):
         if item.get(key):
-            tokens.append(f"{key}={item.get(key)}")
+            tokens.append(f"{key}={_json_value(item.get(key))}")
     if item.get("required_instance_distinctions"):
         tokens.append(
             f"required_instance_distinctions={_json_value(item.get('required_instance_distinctions'))}"
@@ -1194,7 +1211,7 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
     if item.get("fitb_answer") is not None:
         return _format_fitb_item(index, item)
 
-    tokens: list[str] = [f"slot_id={item.get('slot_id', '')}"]
+    tokens: list[str] = [f"slot_id={_json_value(item.get('slot_id', ''))}"]
 
     for key in (
         "task_id",
@@ -1205,18 +1222,18 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
     ):
         value = item.get(key)
         if value not in (None, ""):
-            tokens.append(f"{key}={value}")
+            tokens.append(f"{key}={_json_value(value)}")
 
     source_chunk_id = item.get("source_chunk_id")
     if source_chunk_id not in (None, ""):
-        tokens.append(f"source_chunk_id={source_chunk_id}")
-    tokens.append(f"support_chunk_ids={item.get('support_chunk_ids', [])}")
+        tokens.append(f"source_chunk_id={_json_value(source_chunk_id)}")
+    tokens.append(f"support_chunk_ids={_json_value(item.get('support_chunk_ids', []))}")
 
     effective_variation, variation_origin = _effective_variation_contract(item)
     selected_variation_id = str(item.get("selected_variation_id") or "")
 
     if selected_variation_id:
-        tokens.append(f"selected_variation_id={selected_variation_id}")
+        tokens.append(f"selected_variation_id={_json_value(selected_variation_id)}")
         if effective_variation:
             tokens.append(f"effective_variation_origin={variation_origin}")
             tokens.append("variation_authority=selected_variation")
@@ -1238,7 +1255,7 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
             if not effective_variation.get("reasoning_mode") and item.get("reasoning_mode"):
                 # Legacy Catalogs may omit this variation field; inherit only
                 # when the selected variation has no value of its own.
-                tokens.append(f"reasoning_mode={item.get('reasoning_mode', '')}")
+                tokens.append(f"reasoning_mode={_json_value(item.get('reasoning_mode', ''))}")
             if (
                 effective_variation.get("numeric_values_may_change") is True
                 and not item.get("exact_source_instance")
@@ -1254,9 +1271,9 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
                     + _json_value(item.get("source_example_givens"))
                 )
             if item.get("selected_variation_group_id"):
-                tokens.append(f"selected_variation_group_id={item.get('selected_variation_group_id')}")
+                tokens.append(f"selected_variation_group_id={_json_value(item.get('selected_variation_group_id'))}")
             if item.get("effective_instance_id"):
-                tokens.append(f"effective_instance_id={item.get('effective_instance_id')}")
+                tokens.append(f"effective_instance_id={_json_value(item.get('effective_instance_id'))}")
                 tokens.append(
                     f"effective_givens={_json_value(item.get('effective_givens') or item.get('given_conditions', []))}"
                 )
@@ -1287,23 +1304,23 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
                 ("student_work_product", "student_work_product"),
             ):
                 if item.get(key):
-                    tokens.append(f"{name}={item.get(key)}")
+                    tokens.append(f"{name}={_json_value(item.get(key))}")
             if item.get("given_conditions"):
                 tokens.append(f"given_conditions={_json_value(item.get('given_conditions'))}")
             if item.get("required_givens"):
                 tokens.append(f"required_givens={_json_value(item.get('required_givens'))}")
     else:
-        tokens.append(f"concept={item.get('concept', item.get('topic', ''))}")
-        tokens.append(f"student_work_product={item.get('student_work_product', '')}")
-        tokens.append(f"target={item.get('target', '')}")
-        tokens.append(f"task_operation={item.get('task_operation', '')}")
+        tokens.append(f"concept={_json_value(item.get('concept', item.get('topic', '')))}")
+        tokens.append(f"student_work_product={_json_value(item.get('student_work_product', ''))}")
+        tokens.append(f"target={_json_value(item.get('target', ''))}")
+        tokens.append(f"task_operation={_json_value(item.get('task_operation', ''))}")
         if item.get("relationship") is not None:
-            tokens.append(f"relationship={item.get('relationship')}")
+            tokens.append(f"relationship={_json_value(item.get('relationship'))}")
         if item.get("reasoning_mode"):
-            tokens.append(f"reasoning_mode={item.get('reasoning_mode')}")
+            tokens.append(f"reasoning_mode={_json_value(item.get('reasoning_mode'))}")
         idea = item.get("idea_to_test", item.get("concept_to_test", ""))
         if idea:
-            tokens.append(f"idea_to_test={idea}")
+            tokens.append(f"idea_to_test={_json_value(idea)}")
         if item.get("given_conditions"):
             tokens.append(f"given_conditions={_json_value(item.get('given_conditions'))}")
         if item.get("required_givens"):
@@ -1316,9 +1333,9 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
         tokens.append(f"required_answer_polarity={required_polarity}")
 
     if item.get("scenario_family"):
-        tokens.append(f"scenario_family={item.get('scenario_family')}")
+        tokens.append(f"scenario_family={_json_value(item.get('scenario_family'))}")
     if item.get("subject"):
-        tokens.append(f"subject={item.get('subject')}")
+        tokens.append(f"subject={_json_value(item.get('subject'))}")
     if item.get("prerequisites"):
         tokens.append(f"prerequisites={_json_value(item.get('prerequisites'))}")
     if item.get("allowed_transformations"):
@@ -1336,19 +1353,19 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
             + list(effective_variation.get("constraints") or []),
         )
     )
-    tokens.append(f"reasoning_depth={item.get('reasoning_depth', '')}")
+    tokens.append(f"reasoning_depth={_json_value(item.get('reasoning_depth', ''))}")
     tokens.append(f"reasoning_requirements={_json_value(item.get('reasoning_requirements', []))}")
-    tokens.append(f"requested_difficulty={item.get('requested_difficulty', '')}")
-    tokens.append(f"difficulty={item.get('difficulty', '')}")
+    tokens.append(f"requested_difficulty={_json_value(item.get('requested_difficulty', ''))}")
+    tokens.append(f"difficulty={_json_value(item.get('difficulty', ''))}")
     tokens.append(
-        f"actual_difficulty={item.get('actual_difficulty', item.get('difficulty', ''))}"
+        f"actual_difficulty={_json_value(item.get('actual_difficulty', item.get('difficulty', '')))}"
     )
     adaptation = item.get("difficulty_adaptation")
     if adaptation:
         tokens.append(f"difficulty_adaptation={_json_value(adaptation)}")
     fallback_reason = item.get("difficulty_fallback_reason")
     if fallback_reason:
-        tokens.append(f"difficulty_fallback_reason={fallback_reason}")
+        tokens.append(f"difficulty_fallback_reason={_json_value(fallback_reason)}")
 
     # Reuse / replacement / repair context (attached only when it applies).
     if item.get("task_reused"):
@@ -1368,7 +1385,7 @@ def _format_planned_item(index: int, item: dict[str, Any]) -> str:
     ):
         value = item.get(key)
         if value:
-            tokens.append(f"{key}={value}")
+            tokens.append(f"{key}={_json_value(value)}")
     distinctions = item.get("required_instance_distinctions") or []
     if distinctions:
         tokens.append(f"required_instance_distinctions={_json_value(distinctions)}")
@@ -1410,10 +1427,7 @@ def _evidence_registry_block(
                 ordered[key] = str(text)
     if not ordered:
         return ""
-    rendered = "\n\n".join(
-        f"[source_chunk_id={chunk_id}]\n{text}"
-        for chunk_id, text in ordered.items()
-    )
+    rendered = prompt_json(ordered)
     return (
         "## Evidence Registry (authorized source text)\n"
         "Each plan entry may use only the chunks its source_chunk_id and support_chunk_ids "
@@ -1479,7 +1493,7 @@ def _entry_bounded_context(
         isinstance(item.get("assigned_sources"), dict) for item in planned_items
     ):
         return "Authorized evidence is listed once in the Evidence Registry below."
-    return fallback
+    return prompt_json({"legacy_context": fallback})
 
 
 def build_fitb_items_prompt(
@@ -1493,7 +1507,7 @@ def build_fitb_items_prompt(
 ) -> tuple[str, str]:
     """Stage 2: write each blank around its already-approved answer."""
     rules = FILL_IN_THE_BLANK_ITEMS_RULES.format(count=count)
-    assigned_line = json.dumps(answer_by_slot, ensure_ascii=False)
+    assigned_line = prompt_json(answer_by_slot)
     user_prompt = (
         f"Create exactly {count} numbered Fill-in-the-Blank items.\n\n"
         "Use each plan entry's assigned evidence as its knowledge boundary. Write each sentence "
@@ -1678,10 +1692,8 @@ def build_validation_repair_prompt(
     The rejected output is sent back unchanged plus the expected schema and rules;
     the model must fix the invalid fields/structure, not invent a new question.
     """
-    rejected_block = "\n".join(
-        (json.dumps(item, ensure_ascii=False) if isinstance(item, (dict, list)) else str(item))
-        for item in rejected_items
-    )
+    rejected_block = prompt_json(rejected_items)
+    source = prompt_json({"legacy_context": context})
     user_prompt = (
         "Repair the following rejected JSON element(s) so they match the expected schema.\n\n"
         "IMPORTANT:\n"
@@ -1691,7 +1703,7 @@ def build_validation_repair_prompt(
         "invalid.\n"
         "- Return the SAME number of elements as provided.\n\n"
 
-        f"## Selected Source Content\n{context}\n\n"
+        f"## Selected Source Content\n{source}\n\n"
 
         f"## Rejected JSON to repair\n{rejected_block}\n\n"
 

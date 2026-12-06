@@ -1,7 +1,7 @@
 /** Small dependency-free SVG/HTML charts for the evaluation dashboard. */
 import { escapeHtml, num, pct } from "./utils.js";
 
-export const COLORS = {
+export const COLORS = Object.freeze({
   success: "#4fae75",
   danger: "#dc6262",
   warning: "#d99a32",
@@ -9,7 +9,11 @@ export const COLORS = {
   accent: "#f36e15",
   muted: "#969ca5",
   text: "#f3f4f6",
-};
+});
+
+const PALETTE = new Set(Object.values(COLORS));
+const chartColor = (color, fallback = COLORS.accent) => PALETTE.has(color) ? color : fallback;
+const chartHeight = (height, fallback) => Number.isFinite(height) && height > 34 ? height : fallback;
 
 const WIDTH = 640;
 const PADDING = { left: 42, right: 10, top: 12, bottom: 22 };
@@ -37,14 +41,15 @@ function formatAxis(value) {
 export function lineChart({
   labels = [],
   series = [],
-  height = 190,
+  height: requestedHeight = 190,
   yFormat = formatAxis,
   yMax = null,
   valueFormat = (value) => num(value),
   tooltipLabels = null,
 } = {}) {
   const allValues = series.flatMap((item) => item.values || []);
-  const max = yMax ?? axisMax(allValues);
+  const max = Number.isFinite(yMax) && yMax > 0 ? yMax : axisMax(allValues);
+  const height = chartHeight(requestedHeight, 190);
   const innerWidth = WIDTH - PADDING.left - PADDING.right;
   const innerHeight = height - PADDING.top - PADDING.bottom;
   const count = labels.length;
@@ -61,7 +66,7 @@ export function lineChart({
     const y = yAt(tick);
     return `
       <line class="grid-line" x1="${PADDING.left}" x2="${WIDTH - PADDING.right}" y1="${y}" y2="${y}"></line>
-      <text class="axis-label" x="${PADDING.left - 6}" y="${y + 3}" text-anchor="end">${yFormat(tick)}</text>`;
+      <text class="axis-label" x="${PADDING.left - 6}" y="${y + 3}" text-anchor="end">${escapeHtml(yFormat(tick))}</text>`;
   }).join("");
 
   const xLabels = labels.map((label, index) => {
@@ -70,7 +75,7 @@ export function lineChart({
   }).join("");
 
   const paths = series.map((item) => {
-    const color = item.color || COLORS.accent;
+    const color = chartColor(item.color);
     let path = "";
     let drawing = false;
     (item.values || []).forEach((value, index) => {
@@ -97,7 +102,7 @@ export function lineChart({
   }).join("");
 
   const legend = series.map((item) => `
-    <span class="legend-item"><span class="legend-swatch" style="background:${item.color || COLORS.accent}"></span>${escapeHtml(item.name)}</span>
+    <span class="legend-item"><span class="legend-swatch" style="background:${chartColor(item.color)}"></span>${escapeHtml(item.name)}</span>
   `).join("");
 
   return `
@@ -112,13 +117,14 @@ export function lineChart({
 export function groupedBars({
   groups = [],
   series = [],
-  height = 210,
+  height: requestedHeight = 210,
   yFormat = (value) => (value <= 1 ? pct(value) : formatAxis(value)),
   valueFormat = (value) => num(value),
 } = {}) {
   if (!groups.length) return `<div class="bars-empty">No data in this period</div>`;
   const allValues = series.flatMap((item) => item.values || []);
   const max = axisMax(allValues.map((value) => (value === null ? null : Number(value))));
+  const height = chartHeight(requestedHeight, 210);
   const innerWidth = WIDTH - PADDING.left - PADDING.right;
   const innerHeight = height - PADDING.top - PADDING.bottom;
   const groupWidth = innerWidth / groups.length;
@@ -129,7 +135,7 @@ export function groupedBars({
     const y = yAt(tick);
     return `
       <line class="grid-line" x1="${PADDING.left}" x2="${WIDTH - PADDING.right}" y1="${y}" y2="${y}"></line>
-      <text class="axis-label" x="${PADDING.left - 6}" y="${y + 3}" text-anchor="end">${yFormat(tick)}</text>`;
+      <text class="axis-label" x="${PADDING.left - 6}" y="${y + 3}" text-anchor="end">${escapeHtml(yFormat(tick))}</text>`;
   }).join("");
   const bars = groups.map((group, groupIndex) => {
     const startX = PADDING.left + groupIndex * groupWidth + groupWidth / 2
@@ -140,7 +146,7 @@ export function groupedBars({
       const x = startX + seriesIndex * barWidth;
       const y = yAt(Number(value));
       return `<rect class="bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, barWidth - 2)}"
-        height="${Math.max(1, PADDING.top + innerHeight - y).toFixed(1)}" fill="${item.color || COLORS.accent}">
+        height="${Math.max(1, PADDING.top + innerHeight - y).toFixed(1)}" fill="${chartColor(item.color)}">
         <title>${escapeHtml(item.name)} · ${escapeHtml(group.label)} · ${escapeHtml(valueFormat(Number(value)))}</title>
         </rect>`;
     }).join("");
@@ -149,7 +155,7 @@ export function groupedBars({
         y="${height - 6}" text-anchor="middle">${escapeHtml(group.label)}</text>`;
   }).join("");
   const legend = series.map((item) => `
-    <span class="legend-item"><span class="legend-swatch" style="background:${item.color || COLORS.accent}"></span>${escapeHtml(item.name)}</span>
+    <span class="legend-item"><span class="legend-swatch" style="background:${chartColor(item.color)}"></span>${escapeHtml(item.name)}</span>
   `).join("");
   return `
     <div class="chart">
@@ -168,13 +174,13 @@ export function stackedBar(segments = []) {
     <div class="progress" style="height:10px;margin-top:0">
       ${items.map((segment) => `
         <span style="display:inline-block;height:100%;width:${(Number(segment.value) / total) * 100}%;
-          background:${segment.color || COLORS.muted}"
+          background:${chartColor(segment.color, COLORS.muted)}"
           title="${escapeHtml(segment.label)}: ${num(segment.value)}"></span>
       `).join("")}
     </div>
     <div class="legend">
       ${items.map((segment) => `
-        <span class="legend-item"><span class="legend-swatch" style="background:${segment.color || COLORS.muted}"></span>
+        <span class="legend-item"><span class="legend-swatch" style="background:${chartColor(segment.color, COLORS.muted)}"></span>
         ${escapeHtml(segment.label)} · ${num(segment.value)}</span>
       `).join("")}
     </div>`;

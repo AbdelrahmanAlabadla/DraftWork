@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import config, db
-from app.api import benchmarks, evaluation_store, repositories
+from app.api import benchmarks, evaluation_store, repositories, security_events
 from app.api.session_middleware import require_dashboard_access, require_session_id, require_user_id
 
 router = APIRouter(
@@ -48,9 +48,11 @@ def _handle_database_unavailable(exc: Exception) -> HTTPException:
 def evaluation_overview(
     days: int | None = Query(default=None, ge=0, le=MAX_WINDOW_DAYS),
     include_benchmarks: bool = Query(default=False),
+    projection: str = Query(default="full", pattern="^(full|dashboard)$"),
 ) -> dict[str, Any]:
     try:
-        return evaluation_store.overview_summary(
+        reader = evaluation_store.dashboard_overview if projection == "dashboard" else evaluation_store.overview_summary
+        return reader(
             days=_window_days(days), include_benchmarks=include_benchmarks
         )
     except db.DatabaseUnavailable as exc:
@@ -96,13 +98,36 @@ def evaluation_exam_detail(
 def evaluation_pipeline(
     days: int | None = Query(default=None, ge=0, le=MAX_WINDOW_DAYS),
     include_benchmarks: bool = Query(default=False),
+    projection: str = Query(default="full", pattern="^(full|quality)$"),
 ) -> dict[str, Any]:
     try:
+        options = {"include_provider": False} if projection == "quality" else {}
         return evaluation_store.pipeline_analytics(
-            days=_window_days(days), include_benchmarks=include_benchmarks
+            days=_window_days(days), include_benchmarks=include_benchmarks, **options,
         )
     except db.DatabaseUnavailable as exc:
         raise _handle_database_unavailable(exc)
+
+
+@router.get("/cost")
+def evaluation_cost(
+    days: int | None = Query(default=None, ge=0, le=MAX_WINDOW_DAYS),
+    include_benchmarks: bool = Query(default=False),
+) -> dict[str, Any]:
+    try:
+        return evaluation_store.dashboard_cost(
+            days=_window_days(days), include_benchmarks=include_benchmarks,
+        )
+    except db.DatabaseUnavailable as exc:
+        raise _handle_database_unavailable(exc)
+
+
+@router.get("/security")
+def evaluation_security(window: str = Query(default="24h", pattern="^(24h|7d|30d)$")) -> dict:
+    try:
+        return security_events.summary(window)
+    except db.DatabaseUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Security monitoring is temporarily unavailable") from exc
 
 
 class BenchmarkConfig(BaseModel):
@@ -243,6 +268,23 @@ def benchmark_detail(
     if result is None:
         raise HTTPException(status_code=404, detail="Benchmark not found")
     return result
+
+
+@router.post("/benchmarks/{benchmark_id}/advance")
+def benchmark_advance(
+    benchmark_id: str,
+    session_id: str = Depends(require_session_id),
+    user_id: str = Depends(require_user_id),
+) -> dict[str, Any]:
+    try:
+        result = benchmarks.advance_benchmark(
+            benchmark_id, session_id=session_id, user_id=user_id
+        )
+    except db.DatabaseUnavailable as exc:
+        raise _handle_database_unavailable(exc)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Benchmark not found")
+    return benchmark_detail(benchmark_id, session_id=session_id, user_id=user_id)
 
 
 @router.post("/benchmarks/{benchmark_id}/cancel")

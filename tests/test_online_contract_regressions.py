@@ -104,11 +104,11 @@ def test_generator_plan_text_preserves_catalog_and_replacement_identity():
     }
     rendered = prompts._format_planned_item(1, item)
     for expected in (
-        "task_id=task-1",
-        "task_family_id=family-task-1",
-        "coverage_id=coverage-task-1",
-        "concept_id=concept-task-1",
-        "catalog_replacement_stage=strict_unused_task",
+        'task_id="task-1"',
+        'task_family_id="family-task-1"',
+        'coverage_id="coverage-task-1"',
+        'concept_id="concept-task-1"',
+        'catalog_replacement_stage="strict_unused_task"',
         "fitb_answer_reused=True",
         'required_instance_distinctions=["new target"]',
     ):
@@ -140,10 +140,10 @@ def test_fixed_difficulty_generator_honors_fallback_slots_actual_difficulty():
         "why", 1, "unused global context", difficulty="easy", planned_items=[item]
     )
 
-    assert "requested_difficulty=easy" in user
-    assert "difficulty=medium" in user
-    assert "actual_difficulty=medium" in user
-    assert "reasoning_depth=medium" in user
+    assert 'requested_difficulty="easy"' in user
+    assert 'difficulty="medium"' in user
+    assert 'actual_difficulty="medium"' in user
+    assert 'reasoning_depth="medium"' in user
     assert 'reasoning_requirements=["connect cause and effect"]' in user
     assert "including fixed-difficulty exams" in user
     assert "do not silently relabel" in user

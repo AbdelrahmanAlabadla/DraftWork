@@ -174,6 +174,14 @@ def _request(client: httpx.Client, inputs: list[str]) -> list[list[float]]:
         raise RuntimeError("OpenRouter returned an invalid BGE-M3 embedding response") from None
 
 
+def _http_timeout() -> httpx.Timeout:
+    """Request/connect timeouts for embedding calls, from configuration."""
+    return httpx.Timeout(
+        float(config.EMBEDDING_REQUEST_TIMEOUT_SECONDS),
+        connect=float(config.EMBEDDING_CONNECT_TIMEOUT_SECONDS),
+    )
+
+
 def embed(texts: list[str], *, batch_size: int) -> list[list[float]]:
     if not texts:
         return []
@@ -185,7 +193,7 @@ def embed(texts: list[str], *, batch_size: int) -> list[list[float]]:
     workers = min(config.EMBEDDING_CONCURRENCY, len(batches))
     with httpx.Client(
         headers={"Authorization": f"Bearer {config.OPENROUTER_API_KEY}"},
-        timeout=httpx.Timeout(30.0, connect=5.0),
+        timeout=_http_timeout(),
     ) as client:
         if workers == 1:
             embedded = [vector for batch in batches for vector in _request(client, batch)]

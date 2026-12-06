@@ -1,4 +1,5 @@
 import { getJSON } from "./api.js";
+import { requestDeletion } from "./data-lifecycle.js";
 import { renderPartialExamWarning } from "./exam-lifecycle.js";
 import { renderExamOutput } from "./exam-view.js";
 import { state } from "./state.js";
@@ -60,7 +61,32 @@ function examCard(exam, dialog) {
     }
   });
 
-  card.append(copy, open);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "auth-link";
+  remove.textContent = t("deletion.delete_exam");
+  remove.addEventListener("click", async () => {
+    remove.disabled = true;
+    try {
+      if (!(await requestDeletion(`/exams/${encodeURIComponent(exam.exam_id)}`, "exam"))) return;
+      cachedExams = cachedExams.filter((item) => item.exam_id !== exam.exam_id);
+      card.remove();
+      if (!cachedExams.length) document.getElementById("myExamsList").textContent = t("saved.none");
+      if (state.examId === exam.exam_id) {
+        state.examId = null;
+        document.getElementById("examOutput")?.classList.remove("show");
+        const url = new URL(window.location.href);
+        url.searchParams.delete("exam");
+        window.history.replaceState({}, "", url);
+      }
+      setStatus(t("deletion.accepted"));
+    } catch (error) {
+      setStatus(error.message, "error");
+    } finally {
+      remove.disabled = false;
+    }
+  });
+  card.append(copy, open, remove);
   return card;
 }
 

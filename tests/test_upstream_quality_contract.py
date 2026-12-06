@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from app.online import assessment_catalog, prompts
 
 
@@ -173,8 +175,9 @@ def test_fitb_generator_contract_excludes_redundant_task_semantics():
         "difficulty": "easy", "actual_difficulty": "easy",
     }
     rendered = prompts._format_planned_item(1, item)
-    assert "fitb_answer=الآلات" in rendered
-    assert "clue_basis=الاسم العام" in rendered
+    fields = dict(part.split("=", 1) for part in rendered[3:].split(" | "))
+    assert json.loads(fields["fitb_answer"]) == item["fitb_answer"]
+    assert json.loads(fields["clue_basis"]) == item["clue_basis"]
     assert "wrong target" not in rendered
     assert "wrong_operation" not in rendered
     assert "wrong clue" not in rendered

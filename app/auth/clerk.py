@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from clerk_backend_api import AuthenticateRequestOptions, Clerk
+from clerk_backend_api.models import SDKError
 from clerk_backend_api.security.types import AuthStatus
 from fastapi import Request
 
@@ -15,8 +16,24 @@ class ClerkIdentity:
     clerk_user_id: str
 
 
+class ClerkIdentityMissing(ValueError):
+    pass
+
+
 def is_configured() -> bool:
     return bool(config.CLERK_PUBLISHABLE_KEY and config.CLERK_SECRET_KEY)
+
+
+def delete_identity(clerk_user_id: str) -> None:
+    client = Clerk(bearer_auth=config.CLERK_SECRET_KEY, timeout_ms=10000)
+    try:
+        result = client.users.delete(user_id=clerk_user_id)
+    except SDKError as exc:
+        if exc.status_code != 404:
+            raise
+        return
+    if not result.deleted:
+        raise RuntimeError("Clerk did not confirm account deletion")
 
 
 async def authenticate(request: Request, *, allow_cookie: bool = False) -> ClerkIdentity | None:
@@ -62,7 +79,12 @@ async def is_dashboard_admin(identity: ClerkIdentity) -> bool:
 async def fetch_profile(clerk_user_id: str) -> dict[str, Any]:
     """Fetch trusted profile fields from Clerk's Backend API."""
     client = Clerk(bearer_auth=config.CLERK_SECRET_KEY)
-    user = await client.users.get_async(user_id=clerk_user_id)
+    try:
+        user = await client.users.get_async(user_id=clerk_user_id)
+    except SDKError as exc:
+        if exc.status_code == 404:
+            raise ClerkIdentityMissing("Clerk account is no longer available") from exc
+        raise
     primary_email = None
     primary_id = getattr(user, "primary_email_address_id", None)
     for address in getattr(user, "email_addresses", []) or []:

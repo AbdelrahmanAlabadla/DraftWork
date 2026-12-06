@@ -2,7 +2,7 @@ import { initClerk } from "./auth.js";
 import { getJSON } from "./api.js";
 import { saveConfirmation } from "./account-confirmations.js";
 import { destinationLink, isDashboardDestination, requestedDestination } from "./auth-destination.js";
-import { initI18n, t } from "./i18n.js";
+import { initI18n, localizedError, t } from "./i18n.js";
 
 initI18n();
 function updateTitle() { document.title = t("account.legal_title") + " · DraftWork"; }
@@ -11,6 +11,7 @@ document.addEventListener("draftwork:language-changed", updateTitle);
 const destination = requestedDestination();
 const form = document.querySelector("#legalConsent");
 const status = document.querySelector("#legalStatus");
+const gate = document.querySelector("#legalGate");
 const submit = form.querySelector("button[type=submit]");
 const checkboxes = [...form.querySelectorAll("input[type=checkbox]")];
 let ready = false;
@@ -48,9 +49,12 @@ try {
     document.querySelector("#legalSignIn").hidden = false;
   } else {
     const state = await getJSON("/me/confirmations");
-    if (!state.ok) throw new Error(t("account.unavailable"));
+    if (!state.ok) throw new Error(localizedError(state.data.detail, "account.unavailable"));
     if (state.data.legal_accepted) await resume();
     else {
+      // Reveal the consent UI only once the server-confirmed state says it is
+      // required, so accepted users never see the form flash before the redirect.
+      gate.hidden = false;
       status.textContent = "";
       form.addEventListener("submit", async (event) => {
         event.preventDefault();

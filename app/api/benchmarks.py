@@ -7,7 +7,7 @@ the normal Celery worker.  This module only orchestrates configuration,
 sequencing, persistence, and comparison.
 
 The orchestration is polling-driven.  ``advance_benchmark`` is called by the
-status endpoint: it takes a PostgreSQL advisory lock for the benchmark, observes
+advancement endpoint: it takes a PostgreSQL advisory lock for the benchmark, observes
 the current run, starts the next run when the previous one finished, and
 finalizes the benchmark when all runs are done.  All state transitions are
 idempotent so repeated polls cannot enqueue a run twice.
@@ -30,6 +30,7 @@ from app import config, db
 from app.api import evaluation_store, repositories
 from app.api.repositories import sanitize_jsonb
 from app.jobs import service as job_service
+from app.privacy import redact_paths
 
 QUESTION_TYPES = (
     "mcq",
@@ -493,13 +494,24 @@ def _enqueue_next_run(benchmark_id: str) -> dict[str, Any] | None:
                 "benchmark_run_id": run_id,
             }
             conn.commit()
-        job = repositories.create_generation_job(
-            session_id=str(benchmark["owner_session_id"]),
-            document_id=str(cfg["document_id"]),
-            request_data=request_data,
-            user_id=str(benchmark.get("owner_user_id") or "") or None,
-            benchmark=True,
-        )
+        try:
+            job = repositories.create_generation_job(
+                session_id=str(benchmark["owner_session_id"]),
+                document_id=str(cfg["document_id"]),
+                request_data=request_data,
+                user_id=str(benchmark.get("owner_user_id") or "") or None,
+                benchmark=True,
+            )
+        except repositories.JobLimitExceeded:
+            # A dashboard poll can retry this run when the account is idle.
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """DELETE FROM evaluation_benchmark_runs
+                       WHERE id = %s AND status = 'queued' AND job_id IS NULL""",
+                    (run_id,),
+                )
+            conn.commit()
+            return None
         job_id = str(job["id"])
         exam_id = str(job.get("exam_id") or "")
         with conn.cursor() as cursor:
@@ -531,7 +543,9 @@ def _enqueue_next_run(benchmark_id: str) -> dict[str, Any] | None:
     return {"id": run_id, "run_index": run_index, "job_id": job_id, "exam_id": exam_id}
 
 
-def advance_benchmark(benchmark_id: str) -> dict[str, Any] | None:
+def advance_benchmark(
+    benchmark_id: str, *, session_id: str, user_id: str
+) -> dict[str, Any] | None:
     """Observe the current run and move the benchmark forward (idempotent).
 
     Concurrency: the read/enqueue decision happens under a benchmark advisory
@@ -547,7 +561,7 @@ def advance_benchmark(benchmark_id: str) -> dict[str, Any] | None:
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"benchmark:{benchmark_id}",),
             )
-            benchmark = _benchmark_row(cursor, benchmark_id)
+            benchmark = _owned_benchmark(cursor, benchmark_id, session_id, user_id)
             if benchmark is None:
                 return None
             if str(benchmark.get("status") or "") in TERMINAL_STATUSES:
@@ -1008,8 +1022,7 @@ def _benchmark_summary(benchmark_id: str) -> dict[str, Any]:
         "failed_slots": failed_slots,
         "llm": llm,
         "cost_per_finalized_question_usd": (
-            round(llm["estimated_cost_usd"] / final_valid, 6)
-            if llm.get("estimated_cost_usd") is not None and final_valid else None
+            evaluation_store.cost_per_finalized_question(llm.get("estimated_cost_usd"), final_valid)
         ),
         "validation_rejection_reasons": validation_reasons,
         "generation_rejection_reasons": generation_reasons,
@@ -1060,7 +1073,7 @@ def _run_rows(cursor: Any, benchmark_id: str) -> list[dict[str, Any]]:
             "job_stage": str(row.get("job_stage") or "") or None,
             "created_at": created.isoformat() if created else None,
             "finished_at": finished.isoformat() if finished else None,
-            "error_message": row.get("error_message"),
+            "error_message": redact_paths(row.get("error_message") or "") or None,
             "requested": int(row.get("questions_requested") or 0),
             "generated": int(row.get("generated_first") or 0),
             "final_valid": int(row.get("final_valid") or 0),
@@ -1108,7 +1121,7 @@ def _benchmark_payload(
         "created_at": created.isoformat() if created else None,
         "started_at": row["started_at"].isoformat() if row.get("started_at") else None,
         "finished_at": row["finished_at"].isoformat() if row.get("finished_at") else None,
-        "error_message": row.get("error_message"),
+        "error_message": redact_paths(row.get("error_message") or "") or None,
         "config": config_payload,
         "config_fingerprint": config_fingerprint(config_payload),
         "reproducibility": dict(row.get("reproducibility") or {}),
@@ -1128,10 +1141,8 @@ def _benchmark_payload(
 
 
 def get_benchmark(
-    benchmark_id: str, *, session_id: str, user_id: str, advance: bool = True
+    benchmark_id: str, *, session_id: str, user_id: str
 ) -> dict[str, Any] | None:
-    if advance:
-        advance_benchmark(benchmark_id)
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             row = _owned_benchmark(cursor, benchmark_id, session_id, user_id)
@@ -1166,7 +1177,7 @@ def list_benchmarks(
                 "config": dict(row.get("config") or {}),
                 "estimate": (row.get("summary") or {}).get("estimate"),
                 "summary": _summarize_list_row(row),
-                "error_message": row.get("error_message"),
+                "error_message": redact_paths(row.get("error_message") or "") or None,
             }
             for row in rows
         ]

@@ -80,7 +80,6 @@ class OpenAIClient(DeepSeekClient):
     validation_error_type = OpenAIValidationError
     incomplete_error_type = OpenAIIncompleteError
     _concurrency = threading.BoundedSemaphore(config.LLM_JOB_CONCURRENCY_LIMIT)
-    _catalog_concurrency = threading.BoundedSemaphore(config.MAX_PARALLEL_CATALOG_CALLS)
 
     def __init__(self, *, model: str = "gpt-6-luna", reasoning_effort: str = "medium") -> None:
         api_key = str(config.OPENAI_API_KEY or "").strip()
@@ -100,6 +99,11 @@ class OpenAIClient(DeepSeekClient):
 
     def _reasoning_effort(self, agent: str) -> str:
         return self.reasoning_effort
+
+    async def _sdk_request(self, *, timeout: float, agent: str = "", **kwargs):
+        # DraftWork sends complete, stateless Responses requests.
+        kwargs["store"] = False
+        return await super()._sdk_request(timeout=timeout, agent=agent, **kwargs)
 
     def _capture_usage(
         self, response: Any, agent: str, *, duration_ms: int | None = None,

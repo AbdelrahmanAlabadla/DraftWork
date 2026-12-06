@@ -4,11 +4,21 @@ import os
 import re
 
 from celery import Celery
+from celery.signals import setup_logging
 
 from app import config
+from app.logging_conf import configure_logging
 
 config.validate_runtime_config()
 SMOKE_ONLY = os.environ.get("DEPLOYMENT_SMOKE_ONLY") == "1"
+
+
+@setup_logging.connect
+def setup_worker_logging(**_kwargs) -> None:
+    configure_logging(config.LOG_LEVEL)
+    if not config.SENSITIVE_DIAGNOSTICS:
+        # Some provider SDKs print errors directly to standard streams.
+        celery_app.log.redirect_stdouts("WARNING")
 
 
 celery_app = Celery(
@@ -39,7 +49,14 @@ celery_app.conf.update(
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
-    result_expires=3600,
+    # Keep broker sockets bounded and stop Redis from redelivering a message
+    # while a legitimate ingestion/generation task is still running.
+    broker_connection_timeout=config.REDIS_TIMEOUT_SECONDS,
+    broker_transport_options={
+        "visibility_timeout": config.CELERY_VISIBILITY_TIMEOUT_SECONDS,
+        "socket_timeout": config.REDIS_TIMEOUT_SECONDS,
+        "socket_connect_timeout": config.REDIS_TIMEOUT_SECONDS,
+    },
     beat_schedule={
         "recover-stale-jobs": {
             "task": "genexam.recover_stale_jobs",
@@ -52,6 +69,10 @@ celery_app.conf.update(
         "cleanup-expired-data": {
             "task": "genexam.cleanup_expired_data",
             "schedule": 3600.0,
+        },
+        "process-data-erasures": {
+            "task": "genexam.process_data_erasures",
+            "schedule": 60.0,
         },
     },
 )

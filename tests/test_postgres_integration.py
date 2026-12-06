@@ -58,12 +58,6 @@ def test_core_repository_ownership_and_active_job_limit():
             document_id=document_id,
             request_data=request_data,
         )
-        second = repositories.create_generation_job(
-            session_id=session_id,
-            document_id=document_id,
-            request_data=request_data,
-        )
-        assert first["session_id"] == second["session_id"]
         with pytest.raises(repositories.JobLimitExceeded):
             repositories.create_generation_job(
                 session_id=session_id,
@@ -74,8 +68,19 @@ def test_core_repository_ownership_and_active_job_limit():
             connection.execute(
                 """UPDATE jobs SET status = 'completed', stage = 'completed',
                           finished_at = CURRENT_TIMESTAMP
-                   WHERE id = ANY(%s)""",
-                ([first["id"], second["id"]],),
+                   WHERE id = %s""",
+                (first["id"],),
+            )
+            connection.commit()
+        second = repositories.create_generation_job(
+            session_id=session_id, document_id=document_id, request_data=request_data,
+        )
+        assert first["session_id"] == second["session_id"]
+        with db.connection() as connection:
+            connection.execute(
+                """UPDATE jobs SET status = 'completed', stage = 'completed',
+                          finished_at = CURRENT_TIMESTAMP WHERE id = %s""",
+                (second["id"],),
             )
             connection.commit()
         with pytest.raises(repositories.GenerationRateLimitExceeded):

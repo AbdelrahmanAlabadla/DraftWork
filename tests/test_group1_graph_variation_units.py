@@ -372,7 +372,7 @@ def test_generator_payload_includes_subject_unit_policy_and_source_example():
         "allowed_variations": [],
     })
     assert "source_example_givens=" in text
-    assert "subject=mathematics" in text
+    assert 'subject="mathematics"' in text
     assert "unit_policy=flexible" in text
 
 

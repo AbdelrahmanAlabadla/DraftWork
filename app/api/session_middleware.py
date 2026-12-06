@@ -6,6 +6,7 @@ from posixpath import normpath
 from urllib.parse import urlencode
 
 from fastapi import HTTPException, Request
+from app.api import security_events
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
@@ -13,13 +14,15 @@ from app import config, db
 from app.api import repositories
 from app.api.account_legal import AI_VERSION, account_status
 from app.api.request_context import reset_session_id, set_session_id
-from app.auth.clerk import authenticate, fetch_profile, is_dashboard_admin
+from app.auth.clerk import ClerkIdentityMissing, authenticate, fetch_profile, is_dashboard_admin
 from app.errors import ErrorCode, public_error_payload
 
 
 def _needs_session(path: str) -> bool:
     # The versioned API owns durable session and account state.
-    return path.startswith("/api/v1/") and path != "/api/v1/auth/config"
+    return path.startswith("/api/v1/") and path.rstrip("/") not in {
+        "/api/v1/auth/config", "/api/v1/auth/session/reset",
+    }
 
 
 def _denied(status: int, code: str) -> JSONResponse:
@@ -58,6 +61,10 @@ class SessionMiddleware(BaseHTTPMiddleware):
             dashboard_api or upload or generation
             or path.startswith(("/api/v1/documents", "/api/v1/jobs/", "/api/v1/exams/", "/api/v1/me/exams"))
         )
+        account_erasure = path.rstrip("/") == "/api/v1/me" and request.method == "DELETE"
+        asset_erasure = request.method == "DELETE" and path.startswith(
+            ("/api/v1/documents/", "/api/v1/exams/")
+        )
         if not (_needs_session(path) or protected or dashboard_page):
             return await call_next(request)
 
@@ -69,6 +76,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
         except ValueError:
             identity = None
             if not dashboard_page:
+                security_events.record(request, "invalid_session")
                 return _denied(401, "invalid_session")
         except Exception:
             return _denied(503, "authentication_unavailable")
@@ -76,7 +84,13 @@ class SessionMiddleware(BaseHTTPMiddleware):
             destination = path + (f"?{request.url.query}" if request.url.query else "")
             return RedirectResponse("/sign-in.html?" + urlencode({"redirect_url": destination}), status_code=303)
         if identity is None and protected:
+            security_events.record(request, "authentication_required")
             return _denied(401, "authentication_required")
+        if identity is None:
+            response = await call_next(request)
+            if path.startswith("/api/v1/me"):
+                response.headers["Cache-Control"] = "private, no-store"
+            return response
 
         cookie_name = config.SESSION_COOKIE_NAME
         raw_token = request.cookies.get(cookie_name)
@@ -88,6 +102,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
                 except Exception:
                     return _denied(503, "authentication_unavailable")
                 if not authorized:
+                    security_events.record(request, "admin_required")
                     if dashboard_page:
                         return FileResponse(
                             Path(__file__).resolve().parents[2] / "FrontEnd" / "access-denied.html",
@@ -95,7 +110,12 @@ class SessionMiddleware(BaseHTTPMiddleware):
                         )
                     return _denied(403, "access_denied")
                 request.state.dashboard_authorized = True
-            if protected or dashboard_page:
+            if (upload or generation) and identity.clerk_user_id == config.DASHBOARD_ADMIN_CLERK_USER_ID:
+                try:
+                    request.state.unlimited_job_admission = await is_dashboard_admin(identity)
+                except Exception:
+                    return _denied(503, "authentication_unavailable")
+            if (protected or dashboard_page) and not asset_erasure:
                 legal = account_status(identity.clerk_user_id)
                 if not legal["legal_accepted"]:
                     if dashboard_page:
@@ -119,30 +139,30 @@ class SessionMiddleware(BaseHTTPMiddleware):
                 session, new_token = _create_session()
 
             current_owner = str(session["user_id"]) if session.get("user_id") else None
-            if identity is None and current_owner is not None:
+            user = repositories.get_user_by_clerk_id(identity.clerk_user_id)
+            if user is None:
+                try:
+                    profile = await fetch_profile(identity.clerk_user_id)
+                except ClerkIdentityMissing:
+                    return _denied(401, "account_deleted")
+                except Exception:
+                    return _denied(503, "authentication_unavailable")
+                user = repositories.upsert_user(identity.clerk_user_id, **profile)
+            user_id = str(user["id"])
+            if current_owner is not None and current_owner != user_id:
                 repositories.revoke_session(str(session["id"]))
                 session, new_token = _create_session()
-            elif identity is not None:
-                user = repositories.get_user_by_clerk_id(identity.clerk_user_id)
-                if user is None:
-                    try:
-                        profile = await fetch_profile(identity.clerk_user_id)
-                    except Exception:
-                        profile = {}
-                    user = repositories.upsert_user(identity.clerk_user_id, **profile)
-                user_id = str(user["id"])
-                if current_owner is not None and current_owner != user_id:
-                    repositories.revoke_session(str(session["id"]))
-                    session, new_token = _create_session()
-                try:
-                    session = repositories.claim_session(str(session["id"]), user_id)
-                except repositories.SessionOwnershipConflict:
-                    # A concurrent login claimed the anonymous cookie first.
-                    # Keep that claim intact and give this identity a new session.
-                    session, new_token = _create_session()
-                    session = repositories.claim_session(str(session["id"]), user_id)
-                request.state.user_id = user_id
-                request.state.clerk_user_id = identity.clerk_user_id
+            try:
+                session = repositories.claim_session(str(session["id"]), user_id)
+            except repositories.SessionOwnershipConflict:
+                # A concurrent login claimed the anonymous cookie first.
+                # Keep that claim intact and give this identity a new session.
+                session, new_token = _create_session()
+                session = repositories.claim_session(str(session["id"]), user_id)
+            request.state.user_id = user_id
+            request.state.clerk_user_id = identity.clerk_user_id
+        except repositories.AccountErased:
+            return _denied(401, "account_deleted")
         except db.DatabaseUnavailable:
             request_id = getattr(request.state, "request_id", "-")
             return JSONResponse(
@@ -172,7 +192,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
             except db.DatabaseUnavailable:
                 return JSONResponse(status_code=503, content={"detail": "Database unavailable"})
 
-        if new_token is not None:
+        if new_token is not None and not (account_erasure and response.status_code == 202):
             response.set_cookie(
                 key=cookie_name,
                 value=new_token,
@@ -200,6 +220,7 @@ def optional_user_id(request: Request) -> str | None:
 def require_user_id(request: Request) -> str:
     user_id = optional_user_id(request)
     if not user_id:
+        security_events.record(request, "authentication_required")
         raise HTTPException(status_code=401, detail="Authentication is required")
     return user_id
 
@@ -207,4 +228,5 @@ def require_user_id(request: Request) -> str:
 def require_dashboard_access(request: Request) -> None:
     require_user_id(request)
     if not getattr(request.state, "dashboard_authorized", False):
+        security_events.record(request, "admin_required")
         raise HTTPException(status_code=403, detail="access_denied")

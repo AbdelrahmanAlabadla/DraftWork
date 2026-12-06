@@ -82,6 +82,137 @@ def test_concurrent_ingestion_is_account_scoped():
     assert sum(value is not None for value in results) == 1
 
 
+def test_verified_admin_admission_keeps_accounting_and_skips_job_limits():
+    clerk, user, (session, _, _) = account()
+    for index in range(4):
+        document, ingest = repo.create_document_with_job(
+            session_id=session, user_id=user, filename="admin.pdf",
+            media_type="application/pdf", size_bytes=5, sha256=f"{index:064x}",
+            source_storage_key=f"fixture/{uuid.uuid4()}", unlimited_admission=True,
+        )
+    mark_ready(document, ingest)
+    for _ in range(4):
+        job = repo.create_generation_job(
+            session_id=session, user_id=user, document_id=str(document["id"]),
+            request_data={}, public=True, unlimited_admission=True,
+        )
+        assert job["status"] == "queued"
+    with db.connection() as conn:
+        for table in ("ingestion_admissions", "generation_admissions"):
+            count = conn.execute(
+                f"SELECT count(*) FROM {table} WHERE clerk_user_id = %s", (clerk,)
+            ).fetchone()[0]
+            assert count == 4
+
+
+def test_ingestion_daily_admission_survives_deletion_and_reuses_owned_ready_source():
+    clerk, user, (first, second, _) = account()
+
+    def submit(session, sha, key):
+        return repo.create_document_with_job_idempotent(
+            session_id=session, user_id=user, filename="fixture.pdf", media_type="application/pdf",
+            size_bytes=5, sha256=sha * 64, source_storage_key=f"fixture/{uuid.uuid4()}",
+            document_id=str(uuid.uuid4()), idempotency_key=key, request_hash=sha,
+        )
+
+    docs = []
+    for sha in "abc":
+        document, job, reused = submit(first, sha, sha)
+        assert not reused
+        mark_ready(document, job)
+        docs.append(document)
+    assert submit(second, "a", "a")[2]
+    existing, _, reused = submit(second, "a", "another-key")
+    assert reused and existing["id"] == docs[0]["id"]
+    with db.connection() as conn:
+        conn.execute("UPDATE documents SET status='deleted' WHERE id=%s", (docs[0]["id"],))
+        conn.commit()
+    with pytest.raises(repo.IngestionQuotaExceeded):
+        submit(second, "d", "d")
+    with db.connection() as conn:
+        conn.execute(
+            """UPDATE ingestion_admissions SET admitted_at =
+                   (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') - INTERVAL '1 second'
+               WHERE clerk_user_id=%s""",
+            (clerk,),
+        )
+        conn.commit()
+    assert not submit(second, "d", "d")[2]
+
+
+def test_generation_paid_retry_allowance_excludes_pre_provider_failure():
+    clerk, user, (session, _, _) = account()
+    document, ingest = upload(session, user)
+    mark_ready(document, ingest)
+
+    def attempt(*, paid):
+        job = repo.create_generation_job(
+            session_id=session, user_id=user, public=True,
+            document_id=str(document["id"]), request_data={},
+        )
+        job_id = str(job["id"])
+        if paid:
+            repo.record_llm_usage(
+                job_id=job_id, provider="offline", model="fixture", operation="generator",
+                input_tokens=3, output_tokens=1, cached_tokens=0, reasoning_tokens=0,
+                estimated_cost_usd=0.01,
+            )
+        repo.fail_job(job_id, "PROVIDER_UNAVAILABLE", "offline fixture")
+        repo.fail_job(job_id, "PROVIDER_UNAVAILABLE", "duplicate offline completion")
+        with db.connection() as conn:
+            values = conn.execute(
+                "SELECT refunded, paid_refund, paid_retry FROM generation_admissions WHERE job_id=%s",
+                (job_id,),
+            ).fetchone()
+            conn.execute(
+                """UPDATE generation_admissions SET admitted_at=GREATEST(
+                       (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),
+                       now()-interval '2 minutes') WHERE clerk_user_id=%s""",
+                (clerk,),
+            )
+            conn.commit()
+        return values
+
+    assert attempt(paid=False) == (True, False, False)
+    assert attempt(paid=True) == (True, True, False)
+    assert attempt(paid=False) == (True, False, True)
+    assert attempt(paid=True) == (True, True, True)
+    assert attempt(paid=True) == (True, True, True)
+    with pytest.raises(repo.GenerationRetryAllowanceExceeded):
+        attempt(paid=False)
+
+
+def test_replay_and_audit_require_the_actual_owner_and_job():
+    _, owner, (session, _, _) = account()
+    _, other, (other_session, _, _) = account()
+    document, ingestion = upload(session, owner)
+    mark_ready(document, ingestion)
+    source = repo.create_generation_job(
+        session_id=session, user_id=owner, public=True, document_id=str(document["id"]),
+        request_data={"tasks": [["mcq", 1]], "child_ids": ["fixture"]},
+    )
+    assert not other_session == session
+    repo.fail_job(str(source["id"]), "QUEUE_UNAVAILABLE", "offline fixture")
+    with pytest.raises(repo.ResourceNotFound):
+        repo.create_generation_replay_job(source_job_id=str(source["id"]), user_id=other)
+    replay = repo.create_generation_replay_job(source_job_id=str(source["id"]), user_id=owner)
+    claim = repo.claim_job(str(replay["id"]), "isolated-test")
+    assert claim
+    with pytest.raises(repo.StaleCheckpoint):
+        repo.append_exam_audit_event(
+            source["exam_id"], job_id=str(replay["id"]), claim_generation=claim["claim_generation"],
+            checkpoint_revision=1, request_fingerprint="fixture", stage="generation",
+            event_type="questions_generated", payload={},
+        )
+    repo.append_exam_audit_event(
+        replay["exam_id"], job_id=str(replay["id"]), claim_generation=claim["claim_generation"],
+        checkpoint_revision=1, request_fingerprint="fixture", stage="generation",
+        event_type="questions_generated", payload={},
+    )
+    with pytest.raises(repo.ResourceNotFound):
+        repo.list_exam_audit_events(replay["exam_id"], other_session, other)
+
+
 def test_generation_limits_refunds_and_replays_persist_across_sessions():
     clerk, user, (first, second, third) = account()
     doc, ingest = upload(first, user)
@@ -100,6 +231,8 @@ def test_generation_limits_refunds_and_replays_persist_across_sessions():
     assert sum(job["_idempotency_reused"] for job in jobs) == 1
     with pytest.raises(repo.JobLimitExceeded):
         request(third)
+    with pytest.raises(repo.JobLimitExceeded):
+        request(third, benchmark=True)
     repo.fail_job(str(jobs[0]["id"]), "QUEUE_UNAVAILABLE", "system failure")
     db.close_pool()
     retry = request(third)

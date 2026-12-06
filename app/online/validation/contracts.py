@@ -21,6 +21,7 @@ from app.config import (
     MAX_COMPLETION_ATTEMPTS_PER_SLOT,
 )
 from app.llm.client import request_structured
+from app.llm.prompt_data import prompt_json
 from app.llm.factory import create_llm_client
 from app.llm.schemas import (
     global_exam_review_response_model,
@@ -155,12 +156,12 @@ def build_validator_prompt(
             str(chunk_id) for chunk_id in source_chunks if chunk_id
         ] if isinstance(source_chunks, dict) else []
         prompt_entries.append(cleaned)
-    evidence_payload = json.dumps(evidence_registry, ensure_ascii=False)
-    payload = json.dumps(prompt_entries, ensure_ascii=False)
+    evidence_payload = prompt_json(evidence_registry)
+    payload = prompt_json(prompt_entries)
     retry_context = (
         "\n\n## Corrective retry\n"
         "The previous structured response was rejected by code for this exact reason:\n"
-        f"{rejection_reason}\n"
+        f"{prompt_json(rejection_reason)}\n"
         "Return a fresh verdict for only the supplied question ID and preserve the exact schema."
         if rejection_reason else ""
     )
@@ -368,13 +369,13 @@ REPAIR_SYSTEM_PROMPT = (
 )
 
 STEM_QUANTITATIVE_REPAIR_SYSTEM_PROMPT = """You are a quantitative STEM question repairer using medium reasoning. Repair every authorized field listed in fields_to_fix. Quantitative fields include numbers, equations, calculations, units, missing numerical or symbolic givens, solution_steps, final_answer, and numerical or symbolic MCQ options or correct_answer. When required_fixes also contains a General Validator finding, address its authorized wording, option, or structure field in the same coherent patch; do not discard either validator's finding. Also replace the internal solution_certificate so it exactly documents the repaired mathematics. Preserve the catalog task and every field not authorized by fields_to_fix. Add only premises and givens needed by the assigned operation; never add the final relationship, completed equation, governing rule, reasoning step, or result when producing or selecting it is the student work being assessed. Keep Equation items equation-centered and in valid LaTeX, with concise instructions separated from display equations and no narrative Word Problem conversion.
-Independently solve the repaired problem from scratch. Treat expected_results and expected_fix as diagnostic hypotheses, not authority. Verify by a second method when practical, such as substitution, reverse calculation, constraint testing, conservation, dimensional analysis, or independent recomputation. For optimization, use only feasible candidates. For MCQ, verify exactly one option is correct and put its label in solution_certificate.matching_correct_option. Keep solution_steps, final_answer, options, stored answer, and solution_certificate consistent. Never edit Planner metadata or address wording, difficulty, duplication, or coverage.
+Independently solve the repaired problem from scratch. Treat expected_results and expected_fix as diagnostic hypotheses, not authority. Verify by a second method when practical, such as substitution, reverse calculation, constraint testing, conservation, dimensional analysis, or independent recomputation. For optimization, use only feasible candidates. For MCQ, verify exactly one option is correct and put its label in solution_certificate.matching_correct_option. Keep solution_steps, final_answer, options, stored answer, and solution_certificate consistent. For Equation and Word Problem, after checking the givens and calculations, use the same final_answer text in the question and its certificate. Never edit Planner metadata or address wording, difficulty, duplication, or coverage.
 Return one root JSON object with a `repairs` array. Each item must include question_id and patch; when the response schema requests repair_metadata, include it with modified_fields, changes, and targeted_failure_codes. Never return the complete question or any other unrequested field. Return only valid JSON.""" + "\n\n" + MATH_JSON_CONTRACT
 
 def build_repair_prompt(
     payload: List[Dict[str, Any]], *, include_metadata: bool = False,
 ) -> str:
-    block = json.dumps(payload, ensure_ascii=False, indent=None)
+    block = prompt_json(payload)
     metadata = (
         ',"repair_metadata":{"modified_fields":["field"],"changes":'
         '[{"field":"field","previous_value":"JSON value before",'
