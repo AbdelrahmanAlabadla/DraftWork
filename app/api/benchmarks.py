@@ -494,13 +494,24 @@ def _enqueue_next_run(benchmark_id: str) -> dict[str, Any] | None:
                 "benchmark_run_id": run_id,
             }
             conn.commit()
-        job = repositories.create_generation_job(
-            session_id=str(benchmark["owner_session_id"]),
-            document_id=str(cfg["document_id"]),
-            request_data=request_data,
-            user_id=str(benchmark.get("owner_user_id") or "") or None,
-            benchmark=True,
-        )
+        try:
+            job = repositories.create_generation_job(
+                session_id=str(benchmark["owner_session_id"]),
+                document_id=str(cfg["document_id"]),
+                request_data=request_data,
+                user_id=str(benchmark.get("owner_user_id") or "") or None,
+                benchmark=True,
+            )
+        except repositories.JobLimitExceeded:
+            # A dashboard poll can retry this run when the account is idle.
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """DELETE FROM evaluation_benchmark_runs
+                       WHERE id = %s AND status = 'queued' AND job_id IS NULL""",
+                    (run_id,),
+                )
+            conn.commit()
+            return None
         job_id = str(job["id"])
         exam_id = str(job.get("exam_id") or "")
         with conn.cursor() as cursor:

@@ -40,6 +40,14 @@ class GenerationQuotaExceeded(RuntimeError):
     pass
 
 
+class GenerationRetryAllowanceExceeded(GenerationQuotaExceeded):
+    pass
+
+
+class IngestionQuotaExceeded(RuntimeError):
+    pass
+
+
 class GenerationRateLimitExceeded(RuntimeError):
     def __init__(self, retry_after_seconds: int) -> None:
         super().__init__("Generation rate limit exceeded")
@@ -138,6 +146,7 @@ def revoke_session_by_token_hash(token_hash: str) -> None:
                 (token_hash,),
             )
         conn.commit()
+
 
 def get_user_by_clerk_id(clerk_user_id: str) -> dict[str, Any] | None:
     with db.connection() as conn:
@@ -270,27 +279,41 @@ def lock_document_hash(cursor, sha256: str) -> None:
     cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"document-content:{sha256}",))
 
 
-def _check_active_account_job(cursor, user_id: str, job_type: str, label: str) -> None:
+def _check_active_account_job(
+    cursor, user_id: str, job_type: str, label: str, *, limit: int = 1
+) -> None:
     cursor.execute(
-        """SELECT EXISTS (
-               SELECT 1 FROM jobs j JOIN sessions s ON s.id = j.session_id
+        """SELECT COUNT(*) AS active
+               FROM jobs j JOIN sessions s ON s.id = j.session_id
                WHERE s.user_id = %s AND j.type = %s
-                 AND j.status IN ('queued', 'running', 'retrying')
-           ) AS active""",
+                 AND j.status IN ('queued', 'running', 'retrying')""",
         (user_id, job_type),
     )
-    if cursor.fetchone()["active"]:
-        raise JobLimitExceeded(f"Only one active {label} job is allowed per account")
+    if int(cursor.fetchone()["active"]) >= max(1, int(limit)):
+        raise JobLimitExceeded(
+            f"At most {max(1, int(limit))} active {label} job(s) are allowed per account"
+        )
 
 
-def _check_generation_quota(cursor, clerk_id: str) -> None:
+def _check_generation_quota(cursor, clerk_id: str) -> bool:
+    # Serialize the decision with worker refunds as well as with API admissions.
+    cursor.execute(
+        """SELECT job_id FROM generation_admissions WHERE clerk_user_id = %s
+           AND admitted_at >= date_trunc('month', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+           ORDER BY job_id FOR UPDATE""",
+        (clerk_id,),
+    )
     cursor.execute(
         """SELECT
                COUNT(*) FILTER (WHERE admitted_at > NOW() - INTERVAL '1 minute') AS minute,
                COUNT(*) FILTER (WHERE NOT refunded AND admitted_at >=
                    date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS day,
                COUNT(*) FILTER (WHERE NOT refunded AND admitted_at >=
-                   date_trunc('month', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS month
+                   date_trunc('month', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS month,
+               COUNT(*) FILTER (WHERE paid_refund AND admitted_at >=
+                   date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS paid_refunds,
+               COUNT(*) FILTER (WHERE paid_retry AND (NOT refunded OR paid_refund) AND admitted_at >=
+                   date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS paid_retries
            FROM generation_admissions WHERE clerk_user_id = %s
              AND admitted_at >= date_trunc('month', NOW() AT TIME ZONE 'UTC')
                                 AT TIME ZONE 'UTC' - INTERVAL '1 minute'""",
@@ -299,28 +322,81 @@ def _check_generation_quota(cursor, clerk_id: str) -> None:
     counts = cursor.fetchone()
     if counts["minute"] >= config.PUBLIC_GENERATION_JOBS_PER_MINUTE:
         raise GenerationRateLimitExceeded(60)
+    if ((counts["paid_refunds"] or counts["paid_retries"])
+            and counts["paid_retries"] >= config.DAILY_PAID_GENERATION_RETRY_LIMIT):
+        raise GenerationRetryAllowanceExceeded("Daily allowance for generation retries is exhausted. Resets at midnight UTC.")
     if counts["day"] >= config.PUBLIC_GENERATION_JOBS_PER_DAY:
         raise GenerationQuotaExceeded("Daily generation limit reached (2 jobs). Resets at midnight UTC.")
     if counts["month"] >= config.PUBLIC_GENERATION_JOBS_PER_MONTH:
         raise GenerationQuotaExceeded("Monthly generation limit reached (15 jobs). Resets on the first day at midnight UTC.")
+    return counts["paid_refunds"] > counts["paid_retries"]
 
 
 def _refund_generation(cursor, job_id: str) -> None:
-    cursor.execute("UPDATE generation_admissions SET refunded = TRUE WHERE job_id = %s", (job_id,))
+    cursor.execute(
+        """UPDATE generation_admissions a
+           SET refunded = TRUE, paid_refund = (
+               EXISTS (SELECT 1 FROM llm_usage u WHERE u.job_id = a.job_id
+                       AND (u.input_tokens > 0 OR u.output_tokens > 0 OR u.estimated_cost_usd > 0))
+               OR EXISTS (SELECT 1 FROM llm_request_events e WHERE e.job_id = a.job_id
+                          AND e.usage_available AND (e.input_tokens > 0 OR e.output_tokens > 0
+                                                     OR e.estimated_cost_usd > 0))
+           )
+           WHERE a.job_id = %s AND NOT a.refunded""",
+        (job_id,),
+    )
+
+
+def _record_ingestion_admission(cursor, clerk_id: str, job_id: str, *, unlimited: bool) -> None:
+    if not unlimited:
+        cursor.execute(
+            """SELECT count(*) AS count FROM ingestion_admissions
+               WHERE clerk_user_id = %s
+                 AND admitted_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'""",
+            (clerk_id,),
+        )
+        if cursor.fetchone()["count"] >= config.DAILY_DOCUMENT_INGESTION_LIMIT:
+            raise IngestionQuotaExceeded("Daily document upload allowance is exhausted. Resets at midnight UTC.")
+    cursor.execute(
+        "INSERT INTO ingestion_admissions (job_id, clerk_user_id) VALUES (%s, %s)",
+        (job_id, clerk_id),
+    )
+
+
+def _ready_document_for_hash(cursor, user_id: str, sha256: str):
+    cursor.execute(
+        """SELECT d.* FROM documents d JOIN jobs j ON j.id = d.active_index_job_id
+           WHERE d.user_id = %s AND d.sha256 = %s AND d.status = 'ready'
+             AND j.document_id = d.id AND j.status = 'completed'
+           ORDER BY d.created_at DESC LIMIT 1""",
+        (user_id, sha256),
+    )
+    document = cursor.fetchone()
+    if document is None:
+        return None
+    cursor.execute("SELECT * FROM jobs WHERE id = %s", (document["active_index_job_id"],))
+    return dict(document), dict(cursor.fetchone())
 
 
 def create_document_with_job(
     *, session_id: str, user_id: str | None = None, filename: str, media_type: str, size_bytes: int,
     sha256: str, source_storage_key: str, document_id: str | None = None,
+    unlimited_admission: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     document_id = document_id or str(uuid.uuid4())
     job_id = str(uuid.uuid4())
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
+            clerk_id = _lock_account(cursor, user_id) if user_id is not None else None
+            lock_document_hash(cursor, sha256)
             if user_id is not None:
-                _lock_account(cursor, user_id)
-                lock_document_hash(cursor, sha256)
-                _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion")
+                existing = _ready_document_for_hash(cursor, user_id, sha256)
+                if existing is not None:
+                    document, job = existing
+                    return document, {**job, "_document_reused": True}
+                if not unlimited_admission:
+                    _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion", limit=config.MAX_ACTIVE_INGESTION_JOBS_PER_ACCOUNT)
+                _record_ingestion_admission(cursor, clerk_id, job_id, unlimited=unlimited_admission)
             cursor.execute(
                 """INSERT INTO documents (
                        id, session_id, user_id, status, original_filename, media_type,
@@ -352,6 +428,7 @@ def create_document_with_job_idempotent(
     *, session_id: str, user_id: str | None = None, filename: str, media_type: str, size_bytes: int,
     sha256: str, source_storage_key: str, document_id: str,
     idempotency_key: str, request_hash: str,
+    unlimited_admission: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
     endpoint = "create_document"
     job_id = str(uuid.uuid4())
@@ -360,9 +437,7 @@ def create_document_with_job_idempotent(
     )
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
-            if user_id is not None:
-                _lock_account(cursor, user_id)
-                lock_document_hash(cursor, sha256)
+            clerk_id = _lock_account(cursor, user_id) if user_id is not None else None
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (f"{session_id}:{endpoint}:{idempotency_key}",),
@@ -379,13 +454,19 @@ def create_document_with_job_idempotent(
                    FROM idempotency_records i
                    JOIN documents d ON d.id = i.document_id
                    JOIN jobs j ON j.id = i.job_id
-                   WHERE i.session_id = %s AND i.endpoint = %s
+                   JOIN sessions s ON s.id = i.session_id
+                   WHERE ((%s::uuid IS NULL AND i.session_id = %s)
+                          OR (s.user_id = %s AND d.user_id = %s))
+                     AND i.endpoint = %s
                      AND i.idempotency_key = %s
-                     AND i.expires_at > CURRENT_TIMESTAMP""",
-                (session_id, endpoint, idempotency_key),
+                     AND i.expires_at > CURRENT_TIMESTAMP
+                   ORDER BY i.expires_at DESC LIMIT 1""",
+                (user_id, session_id, user_id, user_id, endpoint, idempotency_key),
             )
             existing = cursor.fetchone()
             if existing is not None:
+                if existing["status"] == "deleted":
+                    raise IdempotencyConflict("The original upload is no longer available")
                 if existing["request_hash"] != request_hash:
                     raise IdempotencyConflict(
                         "The idempotency key was already used with different upload data"
@@ -396,8 +477,24 @@ def create_document_with_job_idempotent(
                 assert job is not None
                 return document, dict(job), True
 
+            lock_document_hash(cursor, sha256)
             if user_id is not None:
-                _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion")
+                ready = _ready_document_for_hash(cursor, user_id, sha256)
+                if ready is not None:
+                    document, job = ready
+                    cursor.execute(
+                        """INSERT INTO idempotency_records (
+                               session_id, endpoint, idempotency_key, request_hash,
+                               job_id, document_id, expires_at
+                           ) VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                        (session_id, endpoint, idempotency_key, request_hash, job["id"],
+                         document["id"], expires_at),
+                    )
+                    conn.commit()
+                    return document, job, True
+                if not unlimited_admission:
+                    _check_active_account_job(cursor, user_id, "document_ingestion", "ingestion", limit=config.MAX_ACTIVE_INGESTION_JOBS_PER_ACCOUNT)
+                _record_ingestion_admission(cursor, clerk_id, job_id, unlimited=unlimited_admission)
             cursor.execute(
                 """INSERT INTO documents (
                        id, session_id, user_id, status, original_filename, media_type,
@@ -507,6 +604,7 @@ def create_generation_job(
     idempotency_key: str | None = None, request_hash: str | None = None,
     benchmark: bool = False,
     public: bool = False,
+    unlimited_admission: bool = False,
 ) -> dict[str, Any]:
     job_id = str(uuid.uuid4())
     exam_id = f"exam_{uuid.uuid4().hex[:12]}"
@@ -515,6 +613,7 @@ def create_generation_job(
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             clerk_id = None
+            account_user_id = user_id
             if public:
                 if not user_id or benchmark:
                     raise InvalidState("Public generation requires an authenticated account")
@@ -539,6 +638,13 @@ def create_generation_job(
                         return {**existing, "id": existing["job_id"], "_idempotency_reused": True}
             else:
                 cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (session_id,))
+                if account_user_id is None:
+                    cursor.execute("SELECT user_id FROM sessions WHERE id = %s", (session_id,))
+                    session = cursor.fetchone()
+                    if session and session["user_id"]:
+                        account_user_id = str(session["user_id"])
+                if account_user_id:
+                    _lock_account(cursor, account_user_id)
             if idempotency_key and not public:
                 cursor.execute(
                     """DELETE FROM idempotency_records
@@ -579,9 +685,13 @@ def create_generation_job(
             if document["status"] != "ready":
                 raise InvalidState("Document is not ready for exam generation")
 
+            if account_user_id and not unlimited_admission:
+                _check_active_account_job(
+                    cursor, account_user_id, "exam_generation", "generation",
+                    limit=config.MAX_ACTIVE_GENERATION_JOBS_PER_ACCOUNT,
+                )
             if public:
-                _check_active_account_job(cursor, user_id, "exam_generation", "generation")
-                _check_generation_quota(cursor, clerk_id)
+                paid_retry = False if unlimited_admission else _check_generation_quota(cursor, clerk_id)
             else:
                 cursor.execute(
                     """SELECT COUNT(*) AS count FROM jobs
@@ -642,9 +752,9 @@ def create_generation_job(
             if public:
                 cursor.execute(
                     """INSERT INTO generation_admissions
-                           (job_id, clerk_user_id, idempotency_key, request_hash)
-                       VALUES (%s, %s, %s, %s)""",
-                    (job_id, clerk_id, idempotency_key, request_hash),
+                           (job_id, clerk_user_id, idempotency_key, request_hash, paid_retry)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    (job_id, clerk_id, idempotency_key, request_hash, paid_retry),
                 )
             elif idempotency_key:
                 expires_at = datetime.now(timezone.utc) + timedelta(

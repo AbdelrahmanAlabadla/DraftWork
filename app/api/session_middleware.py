@@ -107,6 +107,11 @@ class SessionMiddleware(BaseHTTPMiddleware):
                         )
                     return _denied(403, "access_denied")
                 request.state.dashboard_authorized = True
+            if (upload or generation) and identity.clerk_user_id == config.DASHBOARD_ADMIN_CLERK_USER_ID:
+                try:
+                    request.state.unlimited_job_admission = await is_dashboard_admin(identity)
+                except Exception:
+                    return _denied(503, "authentication_unavailable")
             if (protected or dashboard_page) and not asset_erasure:
                 legal = account_status(identity.clerk_user_id)
                 if not legal["legal_accepted"]:

@@ -385,6 +385,8 @@ const STRINGS = {
 
 const accountStrings = {
   en: {
+    "account.ingestion_daily_limit": "Your daily allowance for new document uploads is exhausted. It resets at midnight UTC.",
+    "account.generation_retry_daily_limit": "Your daily allowance for generation retries is exhausted. It resets at midnight UTC.",
     "legal.navigation": "Legal",
     "legal.terms": "Terms and Conditions",
     "legal.privacy": "Privacy Policy",
@@ -442,6 +444,8 @@ const accountStrings = {
     "account.reselect": "Choose your PDF again to upload it.",
   },
   ar: {
+    "account.ingestion_daily_limit": "استنفدت الحد اليومي لرفع المستندات الجديدة. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
+    "account.generation_retry_daily_limit": "استنفدت الحد اليومي لمحاولات إعادة إنشاء الاختبارات. يتجدد الحد عند منتصف الليل بالتوقيت العالمي.",
     "legal.navigation": "المستندات القانونية",
     "legal.terms": "الشروط والأحكام",
     "legal.privacy": "سياسة الخصوصية",
@@ -520,7 +524,13 @@ export function t(key, params) {
   return text;
 }
 
+const admissionErrors = {
+  INGESTION_DAILY_LIMIT: "account.ingestion_daily_limit",
+  GENERATION_RETRY_DAILY_LIMIT: "account.generation_retry_daily_limit",
+};
+
 export function localizedError(detail, fallbackKey, params) {
+  if (admissionErrors[detail]) return t(admissionErrors[detail]);
   const message = String(detail || "").trim();
   const accountErrors = {
     authentication_required: "account.sign_in_required",
