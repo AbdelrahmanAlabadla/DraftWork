@@ -25,8 +25,13 @@ jobs:
       APP_ENV: test
       DATABASE_URL: postgresql://genexam:ci_database_only@127.0.0.1:5432/genexam_ci
       CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      # Keep shared counters from blocking unrelated endpoint tests.
+      # The limiter tests explicitly exercise enforcement and Redis counters.
+      RATE_LIMIT_MODE: shadow
+      DRAFTWORK_TEST_RATE_LIMIT_REDIS_URL: redis://127.0.0.1:6379/3
       RUN_POSTGRES_TESTS: "1"
       RUN_POSTGRES_CONCURRENCY_TESTS: "1"
+      RUN_POSTGRES_RETENTION_TESTS: "1"
       OPENAI_API_KEY: ""
       OPENROUTER_API_KEY: ""
       DEEPSEEK_API_KEY: ""
