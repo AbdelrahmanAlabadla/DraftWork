@@ -45,6 +45,22 @@ def test_invalid_expected_fingerprint_does_not_start_container(expected, monkeyp
         gate.verify_image("candidate", expected)
 
 
+def test_release_probe_checks_exact_commit_without_logging_it(monkeypatch):
+    commit = "c" * 40
+    inputs = []
+
+    def fake_run(command, *, input_text, show_output, **kwargs):
+        assert not show_output
+        assert input_text not in command
+        inputs.append(input_text)
+        return subprocess.CompletedProcess(command, 78 if input_text == commit else 0)
+
+    monkeypatch.setattr(gate, "run", fake_run)
+    with pytest.raises(SystemExit, match="Git commit does not match"):
+        gate.verify_image("candidate", FINGERPRINT, commit)
+    assert inputs == [FINGERPRINT, commit]
+
+
 @pytest.mark.parametrize("code", [1, 125, 137])
 def test_container_failure_fails_closed_and_suppresses_diagnostics(code, monkeypatch, capsys):
     secret = "offline-regression-credential"
