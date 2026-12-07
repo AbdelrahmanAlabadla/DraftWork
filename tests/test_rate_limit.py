@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -295,6 +296,44 @@ def test_redis_atomic_concurrent_admission_and_expiry(monkeypatch):
             await redis.aclose()
 
     asyncio.run(verify())
+
+
+def test_celery_and_rate_limiter_use_separate_keys_in_redis_db_zero(monkeypatch):
+    from kombu import Connection
+    from redis import Redis
+
+    url = os.getenv("DRAFTWORK_TEST_RATE_LIMIT_REDIS_URL")
+    if not url:
+        pytest.skip("requires the isolated Redis counter test connection")
+    parsed = urlsplit(url)
+    db_zero = parsed._replace(path="/0").geturl()
+    nonce = uuid4().hex
+    celery_prefix = f"draftwork-test:celery:{nonce}:"
+    limiter_prefix = f"draftwork-test:limits:{nonce}"
+    monkeypatch.setattr(config, "CELERY_REDIS_KEY_PREFIX", celery_prefix)
+    monkeypatch.setattr(config, "RATE_LIMIT_REDIS_URL", db_zero)
+    monkeypatch.setattr(config, "RATE_LIMIT_PREFIX", limiter_prefix)
+    counter = f"{limiter_prefix}:fixture"
+
+    async def hit_counter():
+        try:
+            assert (await rate_limit._redis_hit(counter, 30))[0] == 1
+        finally:
+            await (await rate_limit._client()).aclose()
+
+    with Redis.from_url(db_zero) as raw, Connection(
+        db_zero, transport_options={"global_keyprefix": celery_prefix},
+    ) as broker:
+        with broker.SimpleQueue(nonce) as queue:
+            queue.put("offline fixture", serializer="json")
+            asyncio.run(hit_counter())
+            assert raw.llen(config.broker_key(nonce)) == 1
+            assert not raw.exists(nonce)
+            msg = queue.get(block=False)
+            assert msg.payload == "offline fixture"
+            assert raw.hlen(config.broker_key("unacked")) == 1
+            msg.ack()
+            assert raw.hlen(config.broker_key("unacked")) == 0
 
 
 def test_untrusted_proxy_cannot_forge_another_counter(monkeypatch):

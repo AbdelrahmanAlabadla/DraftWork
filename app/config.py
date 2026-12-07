@@ -297,8 +297,7 @@ CLERK_AUTHORIZED_PARTIES: tuple[str, ...] = tuple(
     if origin.strip()
 )
 
-# Celery/Redis local job queue.  Azure Service Bus will replace this transport
-# at deployment time; application messages contain only a job id.
+# Celery messages contain only a job ID. PostgreSQL owns durable job state.
 def _redis_broker_url(url: str, password: str | None) -> str:
     parsed = urlparse(url)
     if password and parsed.scheme in {"redis", "rediss"} and parsed.username is None and parsed.password is None:
@@ -312,6 +311,15 @@ CELERY_BROKER_URL: str = _redis_broker_url(
 )
 CELERY_RESULT_BACKEND: str = _env("CELERY_RESULT_BACKEND", "redis://localhost:6379/1") or "redis://localhost:6379/1"
 CELERY_TASK_ALWAYS_EAGER: bool = _env_bool("CELERY_TASK_ALWAYS_EAGER", False)
+REDIS_SHARED_DB0: bool = _env_bool("REDIS_SHARED_DB0", False)
+CELERY_REDIS_KEY_PREFIX: str = _env(
+    "CELERY_REDIS_KEY_PREFIX", "draftwork:celery:" if REDIS_SHARED_DB0 else ""
+) or ""
+
+
+def broker_key(key: str) -> str:
+    """Address a Celery key from a raw Redis client."""
+    return f"{CELERY_REDIS_KEY_PREFIX}{key}"
 
 # Agreed server-side limits.  Token-accounting limits intentionally remain TBD.
 MAX_UPLOAD_BYTES: int = max(1, int(_env("MAX_UPLOAD_BYTES", "104857600") or "104857600"))
@@ -443,7 +451,7 @@ REDIS_TIMEOUT_SECONDS: int = max(
 
 
 def _rate_limit_redis_url() -> str:
-    """Derive a limiter URL that does not share Celery's logical database."""
+    """Keep local database separation unless explicitly using shared DB 0."""
     base = CELERY_BROKER_URL
     explicit = _env("RATE_LIMIT_REDIS_URL")
     if explicit:
@@ -458,7 +466,7 @@ def _rate_limit_redis_url() -> str:
             credentials = broker.netloc.rsplit("@", 1)[0]
             return target._replace(netloc=f"{credentials}@{target.netloc}").geturl()
         return explicit
-    if base.rstrip("/").endswith("/0"):
+    if not REDIS_SHARED_DB0 and base.rstrip("/").endswith("/0"):
         return base.rstrip("/")[:-1] + "3"
     return base
 
@@ -578,6 +586,31 @@ ALLOWED_HOSTS: tuple[str, ...] = tuple(
 )
 
 
+def _validate_managed_redis() -> list[str]:
+    problems = []
+    for name, url in (
+        ("CELERY_BROKER_URL", CELERY_BROKER_URL),
+        ("RATE_LIMIT_REDIS_URL", RATE_LIMIT_REDIS_URL),
+    ):
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if parsed.scheme != "rediss" or not parsed.hostname or not parsed.password:
+            problems.append(f"{name} must use authenticated Redis TLS in shared DB 0 mode")
+        if parsed.path not in {"", "/", "/0"} or "db" in query:
+            problems.append(f"{name} must select Redis database 0 in shared DB 0 mode")
+        if (
+            query.get("ssl_cert_reqs") != ["required"]
+            or query.get("ssl_check_hostname") != ["true"]
+            or query.keys() - {"ssl_cert_reqs", "ssl_check_hostname", "ssl_ca_certs"}
+        ):
+            problems.append(f"{name} must verify the Redis certificate and hostname in shared DB 0 mode")
+    celery = CELERY_REDIS_KEY_PREFIX
+    limiter = f"{RATE_LIMIT_PREFIX}:"
+    if not celery.endswith(":") or celery.startswith(limiter) or limiter.startswith(celery):
+        problems.append("Celery and rate limiting require non-overlapping Redis key prefixes")
+    return problems
+
+
 def validate_runtime_config() -> None:
     """Reject unsafe production settings before accepting traffic."""
     if not IS_PRODUCTION:
@@ -619,6 +652,8 @@ def validate_runtime_config() -> None:
     broker = urlparse(CELERY_BROKER_URL)
     if broker.scheme not in {"redis", "rediss"} or placeholder(broker.password):
         problems.append("CELERY_BROKER_URL requires Redis authentication in production. Set REDIS_PASSWORD or a broker URL with credentials")
+    if REDIS_SHARED_DB0:
+        problems.extend(_validate_managed_redis())
     if placeholder(LLAMA_PARSE_API):
         problems.append("LLAMA_PARSE_API is required")
     if INGESTION_TIMEOUT_SECONDS >= CELERY_VISIBILITY_TIMEOUT_SECONDS:

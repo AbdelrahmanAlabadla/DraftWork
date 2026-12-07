@@ -145,6 +145,7 @@ def verify_candidate_worker(tag: str, fingerprint: str) -> None:
         require(redis.returncode == 0, "cannot start isolated smoke broker")
         common = ["--network", network, "-e", "APP_ENV=test", "-e",
                   f"CELERY_BROKER_URL=redis://{broker}:6379/0",
+                  "-e", "REDIS_SHARED_DB0=true", "-e", "CELERY_REDIS_KEY_PREFIX=draftwork-smoke:",
                   "-e", "DEPLOYMENT_SMOKE_ONLY=1"]
         worker = run(["docker", "run", "-d", "--name", name, *common,
                       "--entrypoint", "celery", tag, "-A",
@@ -153,12 +154,12 @@ def verify_candidate_worker(tag: str, fingerprint: str) -> None:
         require(worker.returncode == 0, "isolated candidate worker did not start")
         probe = (
             "import os,sys,time; from redis import Redis; "
-            "from app.jobs.celery_app import celery_app; "
+            "from app import config; from app.jobs.celery_app import celery_app; "
             "r=Redis.from_url(os.environ['CELERY_BROKER_URL']); "
             "celery_app.send_task('genexam.deployment_smoke', args=[sys.argv[2]], queue=sys.argv[1]); "
             "deadline=time.monotonic()+60\n"
             "while time.monotonic()<deadline:\n"
-            " if r.get('deployment-smoke:'+sys.argv[2]) == sys.argv[2].encode(): sys.exit(0)\n"
+            " if r.get(config.broker_key('deployment-smoke:'+sys.argv[2])) == sys.argv[2].encode(): sys.exit(0)\n"
             " time.sleep(0.5)\n"
             "sys.exit(1)"
         )
