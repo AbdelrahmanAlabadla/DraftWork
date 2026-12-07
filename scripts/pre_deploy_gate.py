@@ -65,8 +65,9 @@ def source_fingerprint() -> str:
             *(ROOT / "app").rglob("*.py"),
             *(ROOT / "migrations").rglob("*.py"), *(ROOT / "migrations").rglob("*.sql"),
             *(path for path in (ROOT / "FrontEnd").rglob("*") if path.is_file()),
-            *(ROOT / "scripts").glob("*.py"),
-            ROOT / "alembic.ini", ROOT / "compose.yaml", ROOT / "requirements.txt",
+            *(path for path in (ROOT / "scripts").glob("*.py") if not path.name.startswith("live_")),
+            ROOT / "compose.yaml", ROOT / "requirements-dev.txt",
+            ROOT / "alembic.ini", ROOT / ".dockerignore", ROOT / "requirements.txt",
             ROOT / "Dockerfile",
         ]
     )
@@ -99,7 +100,7 @@ def build_candidate(fingerprint: str, tag: str | None = None) -> str:
     commit = read_identifier(["git", "rev-parse", "HEAD"], r"[0-9a-f]{40}")
     tag = tag or f"{IMAGE_REPO}:smoke-{fingerprint[:12]}"
     result = run([
-        "docker", "build",
+        "docker", "build", "--platform", "linux/amd64",
         "--build-arg", f"GIT_COMMIT={commit}",
         "--build-arg", f"SOURCE_FINGERPRINT={fingerprint}",
         "-t", tag, ".",
@@ -108,7 +109,7 @@ def build_candidate(fingerprint: str, tag: str | None = None) -> str:
     return tag
 
 
-def verify_image(tag: str, fingerprint: str) -> None:
+def verify_image(tag: str, fingerprint: str, commit: str | None = None) -> None:
     require(re.fullmatch(r"[0-9a-f]{64}", fingerprint) is not None,
             "expected source fingerprint is not a SHA-256 digest")
     probe = (
@@ -125,6 +126,19 @@ def verify_image(tag: str, fingerprint: str) -> None:
     )
     require(result.returncode != 78, "candidate image source fingerprint does not match tested source")
     require(result.returncode == 0, "candidate image verification container failed")
+    if commit is not None:
+        require(re.fullmatch(r"[0-9a-f]{40}", commit) is not None, "invalid expected Git commit")
+        identity = run(
+            ["docker", "run", "--rm", "--network", "none", "--read-only", "-i",
+             "--entrypoint", "python", tag, "-c",
+             "import importlib.util, os, sys; from pathlib import Path; "
+             "sys.exit(78 if os.environ.get('APP_GIT_COMMIT') != sys.stdin.read() else "
+             "1 if importlib.util.find_spec('pytest') or any(Path(p).exists() "
+             "for p in ('.env','.env.production','.git','.github','tests','docs','scripts')) else 0)"],
+            input_text=commit, show_output=False, timeout=30,
+        )
+        require(identity.returncode != 78, "candidate image Git commit does not match tested revision")
+        require(identity.returncode == 0, "candidate contains development files or failed identity checks")
     print("Candidate image fingerprint and imports verified")
 
 
@@ -145,6 +159,7 @@ def verify_candidate_worker(tag: str, fingerprint: str) -> None:
         require(redis.returncode == 0, "cannot start isolated smoke broker")
         common = ["--network", network, "-e", "APP_ENV=test", "-e",
                   f"CELERY_BROKER_URL=redis://{broker}:6379/0",
+                  "-e", "REDIS_SHARED_DB0=true", "-e", "CELERY_REDIS_KEY_PREFIX=draftwork-smoke:",
                   "-e", "DEPLOYMENT_SMOKE_ONLY=1"]
         worker = run(["docker", "run", "-d", "--name", name, *common,
                       "--entrypoint", "celery", tag, "-A",
@@ -153,12 +168,12 @@ def verify_candidate_worker(tag: str, fingerprint: str) -> None:
         require(worker.returncode == 0, "isolated candidate worker did not start")
         probe = (
             "import os,sys,time; from redis import Redis; "
-            "from app.jobs.celery_app import celery_app; "
+            "from app import config; from app.jobs.celery_app import celery_app; "
             "r=Redis.from_url(os.environ['CELERY_BROKER_URL']); "
             "celery_app.send_task('genexam.deployment_smoke', args=[sys.argv[2]], queue=sys.argv[1]); "
             "deadline=time.monotonic()+60\n"
             "while time.monotonic()<deadline:\n"
-            " if r.get('deployment-smoke:'+sys.argv[2]) == sys.argv[2].encode(): sys.exit(0)\n"
+            " if r.get(config.broker_key('deployment-smoke:'+sys.argv[2])) == sys.argv[2].encode(): sys.exit(0)\n"
             " time.sleep(0.5)\n"
             "sys.exit(1)"
         )
@@ -189,7 +204,8 @@ def main() -> int:
         if args.tests_only or args.static_only or args.skip_image or args.extra_test:
             parser.error("--build-verified-image is a standalone action")
         fingerprint = source_fingerprint()
-        verify_image(build_candidate(fingerprint, args.build_verified_image), fingerprint)
+        commit = read_identifier(["git", "rev-parse", "HEAD"], r"[0-9a-f]{40}")
+        verify_image(build_candidate(fingerprint, args.build_verified_image), fingerprint, commit)
         return 0
     static_checks()
     if args.static_only:
@@ -204,7 +220,7 @@ def main() -> int:
         print(f"GATE PASS (image skipped) fingerprint={fingerprint}")
         return 0
     tag = build_candidate(fingerprint)
-    verify_image(tag, fingerprint)
+    verify_image(tag, fingerprint, read_identifier(["git", "rev-parse", "HEAD"], r"[0-9a-f]{40}"))
     verify_candidate_worker(tag, fingerprint)
     MARKER.parent.mkdir(parents=True, exist_ok=True)
     MARKER.write_text(json.dumps({

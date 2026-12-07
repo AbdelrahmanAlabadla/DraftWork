@@ -53,6 +53,7 @@ celery_app.conf.update(
     # while a legitimate ingestion/generation task is still running.
     broker_connection_timeout=config.REDIS_TIMEOUT_SECONDS,
     broker_transport_options={
+        "global_keyprefix": config.CELERY_REDIS_KEY_PREFIX,
         "visibility_timeout": config.CELERY_VISIBILITY_TIMEOUT_SECONDS,
         "socket_timeout": config.REDIS_TIMEOUT_SECONDS,
         "socket_connect_timeout": config.REDIS_TIMEOUT_SECONDS,
@@ -84,5 +85,5 @@ def deployment_smoke(nonce: str) -> None:
 
     if re.fullmatch(r"[0-9a-f]{32}", nonce):
         Redis.from_url(config.CELERY_BROKER_URL).set(
-            f"deployment-smoke:{nonce}", nonce, ex=120
+            config.broker_key(f"deployment-smoke:{nonce}"), nonce, ex=120
         )

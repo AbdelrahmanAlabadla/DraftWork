@@ -44,6 +44,34 @@ def test_redis_broker_password_encoding_and_external_url_precedence():
     assert config._redis_broker_url(external, "other") == external
 
 
+def test_shared_redis_defaults_to_the_broker_db_and_requires_distinct_tls_namespaces(monkeypatch):
+    from ssl import CERT_REQUIRED
+    from kombu.utils.url import parse_url
+    from redis.connection import parse_url as parse_redis_url
+
+    url = "rediss://:fixture@redis.invalid:10000/0?ssl_cert_reqs=required&ssl_check_hostname=true"
+    monkeypatch.setattr(config, "REDIS_SHARED_DB0", True)
+    monkeypatch.setattr(config, "CELERY_BROKER_URL", url)
+    monkeypatch.setattr(config, "RATE_LIMIT_REDIS_URL", url)
+    monkeypatch.setattr(config, "CELERY_REDIS_KEY_PREFIX", "draftwork:celery:")
+    monkeypatch.setattr(config, "RATE_LIMIT_PREFIX", "draftwork:limits")
+    monkeypatch.delenv("RATE_LIMIT_REDIS_URL", raising=False)
+    assert config._rate_limit_redis_url() == url
+    assert config._validate_managed_redis() == []
+    assert parse_url(url)["ssl"]["ssl_cert_reqs"] == CERT_REQUIRED
+    assert parse_url(url)["ssl"]["ssl_check_hostname"] is True
+    assert parse_redis_url(url)["ssl_check_hostname"] is True
+
+    monkeypatch.setattr(config, "RATE_LIMIT_REDIS_URL", url.replace("/0?", "/3?"))
+    assert any("database 0" in reason for reason in config._validate_managed_redis())
+    monkeypatch.setattr(config, "RATE_LIMIT_REDIS_URL", url + "&ssl_cert_reqs=none&db=3")
+    monkeypatch.setattr(config, "RATE_LIMIT_PREFIX", "draftwork:celery:limits")
+    problems = config._validate_managed_redis()
+    assert any("hostname" in reason for reason in problems)
+    assert any("non-overlapping" in reason for reason in problems)
+    assert all("fixture" not in reason for reason in problems)
+
+
 def test_celery_uses_authenticated_read_and_write_connections():
     result = subprocess.run(
         [

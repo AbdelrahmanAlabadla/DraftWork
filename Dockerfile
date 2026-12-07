@@ -15,13 +15,16 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir -r requirements.txt
 
 # Chromium requires libatomic.so.1 during Playwright's browser installation.
-RUN apt-get update \
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && printf 'Acquire::Retries "2";\nAcquire::https::Timeout "20";\n' > /etc/apt/apt.conf.d/99draftwork-downloads \
+    && apt-get update \
     && apt-get install -y --no-install-recommends libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the version-matched headless Chromium runtime and its Linux font /
 # shared-library dependencies for deterministic server-side PDF exports.
-RUN python -m playwright install --with-deps chromium
+RUN python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 # Only tokenizer assets are needed. Model inference runs on OpenRouter.
 ENV BGE_M3_TOKENIZER_PATH=/opt/draftwork/bge-m3-tokenizer
@@ -35,7 +38,10 @@ ARG SOURCE_FINGERPRINT=unknown
 ENV APP_GIT_COMMIT=$GIT_COMMIT \
     APP_SOURCE_FINGERPRINT=$SOURCE_FINGERPRINT
 
-COPY . .
+COPY app/ app/
+COPY FrontEnd/ FrontEnd/
+COPY migrations/ migrations/
+COPY alembic.ini ./
 
 RUN addgroup --system --gid 10001 app \
     && adduser --system --uid 10001 --ingroup app --home /home/app app \

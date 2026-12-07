@@ -157,7 +157,7 @@ def metrics(authorization: str | None = Header(default=None)) -> PlainTextRespon
             CELERY_BROKER_URL,
             socket_timeout=config.REDIS_TIMEOUT_SECONDS,
             socket_connect_timeout=config.REDIS_TIMEOUT_SECONDS,
-        ).llen("celery")
+        ).llen(config.broker_key("celery"))
         gauge("genexam_queue_depth", int(queue_depth), queue="celery")
     except Exception:
         increment("genexam_monitoring_collection_failures", source="redis")

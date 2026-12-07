@@ -72,7 +72,7 @@ redis = Redis.from_url(config.CELERY_BROKER_URL, socket_timeout=3)
 celery_app.send_task("genexam.deployment_smoke", args=[nonce])
 deadline = time.monotonic() + 75
 while time.monotonic() < deadline:
-    if redis.get(f"deployment-smoke:{nonce}") == nonce.encode():
+    if redis.get(config.broker_key(f"deployment-smoke:{nonce}")) == nonce.encode():
         sys.exit(0)
     time.sleep(0.5)
 sys.exit(1)
@@ -96,14 +96,14 @@ if all(
         raise SystemExit(2)
     redis = Redis.from_url(config.CELERY_BROKER_URL, socket_timeout=3)
     names = {queue['name'] for values in queues.values() for queue in values}
-    depths = sum(redis.llen(name if not priority else name + chr(6) + chr(22) + str(priority))
+    depths = sum(redis.llen(config.broker_key(name if not priority else name + chr(6) + chr(22) + str(priority)))
                  for name in names for priority in (0, 3, 6, 9))
     with db.connection() as conn:
         pending = conn.execute(
             "SELECT EXISTS (SELECT 1 FROM jobs WHERE status IN ('queued','running','retrying')) "
             "OR EXISTS (SELECT 1 FROM evaluation_benchmarks WHERE status IN ('queued','running'))"
         ).fetchone()[0]
-    if not depths and not redis.hlen("unacked") and not pending:
+    if not depths and not redis.hlen(config.broker_key("unacked")) and not pending:
         raise SystemExit(0)
 raise SystemExit(1)
 """
