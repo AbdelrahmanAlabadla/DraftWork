@@ -528,6 +528,10 @@ def _issue_agents(issue: dict[str, Any], qtype: str) -> list[str]:
     option_fields = OPTIONS_FIELDS.get(qtype, set())
     answer_fields = ANSWER_FIELDS.get(qtype, set())
     solution_fields = SOLUTION_FIELDS.get(qtype, set())
+    if code == "untaught_complexity":
+        return ["question"]
+    if code == "answer_leakage":
+        return (["question"] if fields & prompt_fields else []) + (["options"] if fields & option_fields else [])
     if role == "answer_correctness":
         # Validator ownership is authoritative. An ambiguous distractor at
         # options.C is an Options repair; it is not permission to rewrite (or
@@ -1018,6 +1022,11 @@ def _model_name(client: object) -> str:
 def _execute_batch(requests: list[_BatchRequest]) -> None:
     first = requests[0]
     agent = first.agent
+    from app.online import difficulty_policy as policy
+    system = _system_prompt(agent)
+    if policy.applies(first.payload.get("immutable_task_contract") or {}):
+        system += policy.REPAIR
+        system += policy.REPAIR_LEAKAGE.get(agent, "")
     client = first.client_factory(agent)
     prompt_payload = {
         "repair_agent": agent,
@@ -1051,7 +1060,7 @@ def _execute_batch(requests: list[_BatchRequest]) -> None:
                 client, prompt, response_model=response_model,
                 schema_name=f"{agent}_repair_response", agent=f"{agent}_repairer",
                 operation=f"repair_{first.phase}", item_count=len(requests),
-                system_prompt=_system_prompt(agent), temperature=0.1,
+                system_prompt=system, temperature=0.1,
                 max_tokens=AGENT_TOKEN_LIMITS[agent](),
                 timeout=config.REPAIR_REQUEST_TIMEOUT_SECONDS,
                 local_json=True,
@@ -1112,7 +1121,8 @@ def _call_step(
     client_factory: Callable[[str], object], attempt: int, phase: str,
     routing_key: str,
 ) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
-    key = (routing_key, agent, attempt, phase)
+    contract = payload.get("immutable_task_contract") or {}
+    key = (f"{current_job_id()}:{routing_key}:{contract.get('difficulty_policy', '')}", agent, attempt, phase)
     request = _BatchRequest(
         key=key, agent=agent, qid=qid, qtype=qtype, fields=fields,
         payload=payload, client_factory=client_factory, attempt=attempt, phase=phase,
@@ -1504,6 +1514,23 @@ def repair_question_specialized(
                 return base_result
             row = None
             last_error = "unknown repair error"
+            from app.online import difficulty_policy as policy
+            calibrated = policy.applies(plan_item)
+            if calibrated:
+                from app.online.repair_projection import compact_repair_payload
+                payload = compact_repair_payload(payload)
+                if policy.rewritten(plan_item, current):
+                    payload["experimental_cognitive_rewrite"] = True
+                    reference = (plan_item.get("difficulty_adaptation") or {}).get("v5_demand_reference")
+                    if reference:
+                        visible = {key: current[key] for key in reference if key in current}
+                        if visible != reference:
+                            payload["adjusted_demand_reference"] = reference
+                    if "evidence_narrowing_instruction" in payload:
+                        payload["evidence_narrowing_instruction"] = (
+                            "Correct the unsupported content using assigned evidence. Narrow only an "
+                            "unsupported extension and preserve the objective and supported reasoning."
+                        )
             # Provider/schema failures remain operational retries and do not
             # spend either content budget unless a structured proposal exists.
             for operational_attempt, phase in (
@@ -1535,7 +1562,11 @@ def repair_question_specialized(
                 base_result["operational_error"] = True
                 return base_result
             content_calls += 1
-            repaired, metadata, error = _apply_step(qtype, current, step, row)
+            if calibrated:
+                from app.online.repair_projection import apply_repair_step
+                repaired, metadata, error = apply_repair_step(_apply_step, qtype, current, step, row)
+            else:
+                repaired, metadata, error = _apply_step(qtype, current, step, row)
             if error:
                 failed_attempts += 1
                 revisions.append({

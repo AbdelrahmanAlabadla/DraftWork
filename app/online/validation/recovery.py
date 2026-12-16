@@ -538,6 +538,11 @@ def _apply_replacement_difficulty_design(
     if target is None:
         return None
     design = dict(target.get("difficulty_design") or {})
+    from app.online.difficulty_policy import POLICY
+    if state.get("difficulty_policy") == POLICY:
+        target["difficulty_design"] = {**design, "status": "not_required"}
+        target["difficulty_status"] = "not_required"
+        return target
     if str(design.get("status") or "") != "pending":
         return target
     from app.online.difficulty_adjustment import adjust_plan_difficulty
@@ -1335,10 +1340,11 @@ def _repair_invalid_questions_serial(state: Dict[str, Any]) -> Dict[str, Any]:
                 })
                 continue
             replacement_plan = plan_by_slot.get(slot_id) or {}
+            from app.online.difficulty_policy import POLICY
             if (
-                replacement_plan.get("difficulty_status") == "adaptation_pending"
-                or (replacement_plan.get("difficulty_adaptation") or {}).get("status")
-                == "pending"
+                state.get("difficulty_policy") != POLICY
+                and (replacement_plan.get("difficulty_status") == "adaptation_pending"
+                     or (replacement_plan.get("difficulty_adaptation") or {}).get("status") == "pending")
             ):
                 from app.online.difficulty_adjustment import adjust_failed_plan_slot
                 findings = deepcopy(

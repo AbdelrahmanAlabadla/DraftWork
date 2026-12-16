@@ -1830,6 +1830,9 @@ def _generate_reserved_with_adjustment(
     )
     if generated is None:
         return qid, None, qtype, warnings, {"status": "not_run"}
+    from app.online.difficulty_policy import POLICY
+    if state.get("difficulty_policy") == POLICY:
+        return qid, generated, qtype, warnings, {"status": "not_needed"}
     from app.online.difficulty_adjustment import adjust_generated_question
     active_plan = deepcopy(
         _plan_by_slot(plans, model_number).get(reservation["slot_id"]) or {}

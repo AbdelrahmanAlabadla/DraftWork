@@ -95,6 +95,8 @@ class ExamState(TypedDict):
     difficulty_adjustment_history: list[dict[str, Any]]
     difficulty_adjustment_attempts: dict[str, int]
     difficulty_adaptation_records: dict[str, dict[str, Any]]
+    difficulty_policy: str
+    post_generation_adjusted: bool
     difficulty_verification_slot_ids: list[str]
     # --- Generation -----------------------------------------------------
     generated_exams: list[dict[str, Any]]  # one result per model, accumulates cross-model memory
@@ -169,6 +171,7 @@ _AUDIT_NODE_EVENTS = {
     "plan_exams": ("planning", "plan_completed"),
     "repair_plan": ("planning", "plan_repaired"),
     "adjust_plan_difficulty": ("difficulty_adjustment", "difficulty_adjustment_completed"),
+    "adjust_generated_exams": ("difficulty_adjustment", "difficulty_adjustment_completed"),
     "generate_exams_node": ("generation", "questions_generated"),
     "validate_generated_questions": ("general_validation", "validation_completed"),
     "repair_invalid_questions": ("repair", "repair_completed"),
@@ -189,7 +192,7 @@ def _audit_node_output(
     for key in (
         "job_id", "immutable_request", "request_fingerprint", "plan_schema_version",
         "document_id", "processed_document_key", "selected_child_ids", "tasks",
-        "num_models", "difficulty", "domain_type", "subject", "document_language",
+        "num_models", "difficulty", "difficulty_policy", "post_generation_adjusted", "domain_type", "subject", "document_language",
         "assessment_catalog_key", "assessment_catalog", "assessment_profile",
         "retrieved_chunks",
     ):
@@ -199,7 +202,7 @@ def _audit_node_output(
     if before:
         payload["stage_input"] = before
     if node_name in {
-        "generate_exams_node", "validate_generated_questions",
+        "generate_exams_node", "adjust_generated_exams", "validate_generated_questions",
         "repair_invalid_questions", "assemble_exams_node",
     }:
         payload["plans_after_stage"] = deepcopy(
@@ -345,6 +348,8 @@ def build_exam_graph() -> StateGraph:
     from app.online.assessment_catalog import prepare_assessment_catalog
     from app.online.planner import plan_exams, repair_plan
     from app.online.difficulty_adjustment import adjust_plan_difficulty
+    from app.online.difficulty_policy import POLICY
+    from app.online.post_generation_adjustment import adjust_generated_exams
     from app.online.exam_builder import generate_exams_node, assemble_exams_node
     from app.online.independent_recovery import run_independent_model_recovery
     from app.online.receive import receive_request
@@ -361,7 +366,13 @@ def build_exam_graph() -> StateGraph:
             "Planner could not produce a fully valid exam plan: " + "; ".join(errors)
         )}
 
-    builder.add_node("receive_request", _with_progress(receive_request, "analyzing_request", 5))
+    def receive_with_policy(state):
+        from app.config import POST_GENERATION_DIFFICULTY_ENABLED
+        result = receive_request(state)
+        policy = POLICY if POST_GENERATION_DIFFICULTY_ENABLED else "legacy"
+        return {**result, "difficulty_policy": state.get("difficulty_policy", policy)}
+
+    builder.add_node("receive_request", _with_progress(receive_with_policy, "analyzing_request", 5))
     builder.add_node("stop_with_error", stop_with_error)
     builder.add_node("retrieve_context", retrieve_context)
     builder.add_node(
@@ -374,6 +385,9 @@ def build_exam_graph() -> StateGraph:
         adjust_plan_difficulty, "adjusting_difficulty", 30
     ))
     builder.add_node("generate_exams", _with_progress(generate_exams_node, "generating_exam", 50))
+    builder.add_node("adjust_generated_exams", _with_progress(
+        adjust_generated_exams, "adjusting_difficulty", 65
+    ))
     builder.add_node(
         "independent_model_recovery",
         _with_progress(
@@ -410,7 +424,9 @@ def build_exam_graph() -> StateGraph:
             "plan_exams": "plan_exams",
             "repair_plan": "repair_plan",
             "adjust_plan_difficulty": "adjust_plan_difficulty",
+            "adjust_generated_exams": "adjust_generated_exams",
             "generate_exams": "generate_exams",
+            "independent_model_recovery": "independent_model_recovery",
             "validate_generated_questions": "validate_generated_questions",
             "stop_with_error": "stop_with_error",
         },
@@ -422,7 +438,9 @@ def build_exam_graph() -> StateGraph:
             "prepare_assessment_catalog": "prepare_assessment_catalog",
             "repair_plan": "repair_plan",
             "adjust_plan_difficulty": "adjust_plan_difficulty",
+            "adjust_generated_exams": "adjust_generated_exams",
             "generate_exams": "generate_exams",
+            "independent_model_recovery": "independent_model_recovery",
             "validate_generated_questions": "validate_generated_questions",
             "stop_with_error": "stop_with_error",
         },
@@ -452,9 +470,15 @@ def build_exam_graph() -> StateGraph:
         "generate_exams",
         _route_after_generate,
         {
+            "adjust_generated_exams": "adjust_generated_exams",
             "independent_model_recovery": "independent_model_recovery",
             "validate_generated_questions": "validate_generated_questions",
         },
+    )
+    builder.add_conditional_edges(
+        "adjust_generated_exams", _route_after_question_adjustment,
+        {"independent_model_recovery": "independent_model_recovery",
+         "validate_generated_questions": "validate_generated_questions"},
     )
     builder.add_edge("independent_model_recovery", "assemble_exams")
     builder.add_conditional_edges(
@@ -499,6 +523,11 @@ def _route_after_receive(state: ExamState) -> str:
         # then continue from the plan without compiling or allocating again.
         return "retrieve_context_progress"
     if plans and planned_slots and planned_slots.issubset(generated_slots):
+        from app.online.difficulty_policy import POLICY
+        if state.get("difficulty_policy") == POLICY:
+            if not state.get("post_generation_adjusted"):
+                return "adjust_generated_exams"
+            return _route_after_question_adjustment(state)
         return "validate_generated_questions"
     if plans:
         # A resumed plan is revalidated in place before any pending difficulty
@@ -553,6 +582,9 @@ def _route_after_plan(state: ExamState) -> str:
             "repair_plan" if (state.get("plan_attempts") or 0) < MAX_PLAN_ATTEMPTS
             else "stop_with_error"
         )
+    from app.online.difficulty_policy import POLICY
+    if state.get("difficulty_policy") == POLICY:
+        return "generate_exams"
     requested = str(state.get("difficulty") or "mix")
     if any(
         (item.get("difficulty_design") or {}).get("status") == "pending"
@@ -584,6 +616,13 @@ def _route_after_difficulty_adjustment(state: ExamState) -> str:
 
 
 def _route_after_generate(state: ExamState) -> str:
+    from app.online.difficulty_policy import POLICY
+    if state.get("difficulty_policy") == POLICY:
+        return "adjust_generated_exams"
+    return _route_after_question_adjustment(state)
+
+
+def _route_after_question_adjustment(state: ExamState) -> str:
     """Use isolated local lifecycles when more than one model is requested."""
     if int(state.get("num_models") or 1) > 1:
         return "independent_model_recovery"
