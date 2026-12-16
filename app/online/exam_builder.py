@@ -829,6 +829,7 @@ def _repair_invalid_items(
     language: str = "en",
     max_attempts: int = 2,
     request_budget=None,
+    difficulty_policy: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Send rejected raw items + the expected schema back for targeted repair.
 
@@ -852,6 +853,9 @@ def _repair_invalid_items(
             qtype, items, schema, context, difficulty=difficulty, model_number=model_number,
             language=language,
         )
+        from app.online import difficulty_policy as policy
+        if difficulty_policy == policy.POLICY:
+            system_prompt += policy.AUTHOR_LEAKAGE
         try:
             repair_slot_ids = [
                 str(item.get("slot_id"))
@@ -1033,6 +1037,8 @@ def _generate_type_from_plan(
                     model_number,
                     language=language,
                     request_budget=request_budget,
+                    **({"difficulty_policy": plan_item["difficulty_policy"]}
+                       if plan_item.get("difficulty_policy") else {}),
                 )
                 warnings.extend(repair_warnings)
                 candidates.extend(repaired)
@@ -1687,6 +1693,8 @@ def _generate_obj_bundle(
                         qtype, [invalid], _isolated_item_context(plan_item),
                         difficulty, model_number, language=language,
                         request_budget=request_budget,
+                        **({"difficulty_policy": plan_item["difficulty_policy"]}
+                           if plan_item.get("difficulty_policy") else {}),
                     )
                     warnings.extend(rwarn)
                     candidates.extend(repaired)
@@ -2293,6 +2301,8 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
             mcq_task_reassignments.append(event)
             if replacement is None:
                 return None
+            if state.get("difficulty_policy"):
+                replacement["difficulty_policy"] = state["difficulty_policy"]
             for model_plan in plans:
                 if int(model_plan.get("model_number") or 0) != model_number:
                     continue
@@ -2389,6 +2399,8 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
                     "failure_code": "fitb_replacement_exhausted",
                 })
                 return None
+            if state.get("difficulty_policy"):
+                replacement["difficulty_policy"] = state["difficulty_policy"]
             for model_plan in plans:
                 if int(model_plan.get("model_number") or 0) != model_number:
                     continue
@@ -2663,6 +2675,14 @@ def generate_exams_node(state: dict[str, Any]) -> dict[str, Any]:
     and histories.  Planned reuse references are therefore available without
     waiting for another model's generated output.
     """
+    from app.online import difficulty_policy as policy
+    if policy.applies(state):
+        plans = deepcopy(state.get("plans") or [])
+        for plan in plans:
+            for items in plan["items"].values():
+                for item in items:
+                    item["difficulty_policy"] = policy.POLICY
+        state = {**state, "plans": plans}
     num_models = int(state.get("num_models") or 1)
     if num_models <= 1 or state.get("_active_generation_models"):
         return _generate_exams_node_impl(state)
@@ -2903,9 +2923,23 @@ def assemble_exams_node(state: dict[str, Any]) -> dict[str, Any]:
         exam["questions"] = public_questions
         exam["markdown"] = assemble_exam(exam["questions"], language=language)
         exam["document_language"] = language
+    records = deepcopy(state.get("difficulty_adaptation_records") or {})
+    from app.online.difficulty_policy import POLICY
+    if state.get("difficulty_policy") == POLICY:
+        for exam in generated_exams:
+            for section in exam["questions"].values():
+                for item in section.get("items", []) if isinstance(section, dict) else section:
+                    record = records.get(item.get("slot_id"))
+                    if record is not None:
+                        actual = (item.get("difficulty_observation") or {}).get("actual_difficulty")
+                        record["actual_difficulty"] = actual
+                        record["target_fulfilled"] = None if not actual else actual == record["requested_difficulty"]
     return {
         "generated_exams": generated_exams,
         "invalid_questions": invalid_questions,
+        "difficulty_adaptation_records": records,
+        "cross_model_duplicate_scan_complete": bool(state.get("cross_model_duplicate_scan_complete")),
+        "cross_model_duplicate_scan_revision": int(state.get("cross_model_duplicate_scan_revision") or 0),
         "slot_lifecycle": lifecycle,
         "accepted_slot_ids": sorted(accepted_slots or []),
         "eval_stats": eval_stats,
@@ -3065,6 +3099,12 @@ def generate_exams(
         "audit_callback": audit_callback,
         "is_cancelled": is_cancelled,
     }
+    from app.online.difficulty_policy import POLICY
+    from app.config import POST_GENERATION_DIFFICULTY_ENABLED
+    initial["difficulty_policy"] = (
+        resume_state.get("difficulty_policy", "legacy") if resume_state else
+        POLICY if POST_GENERATION_DIFFICULTY_ENABLED else "legacy"
+    )
     if resume_state:
         checkpoint_fingerprint = str(resume_state.get("request_fingerprint") or "")
         checkpoint_request = resume_state.get("immutable_request")

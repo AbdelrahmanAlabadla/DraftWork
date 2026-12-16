@@ -1120,6 +1120,9 @@ def adjust_failed_plan_slot(
     question and never traverses unrelated plan slots.  The regenerated question is
     independently checked by the normal full candidate-validation path.
     """
+    from app.online.difficulty_policy import POLICY
+    if state.get("difficulty_policy") == POLICY:
+        return False, {"failure": "Difficulty observations do not trigger recovery"}
     target: dict[str, Any] | None = None
     siblings: list[dict[str, Any]] = []
     for plan in plans:
@@ -1295,6 +1298,9 @@ def adjust_failed_plan_slot(
 
 def adjust_generated_question(*, state: dict[str, Any], qtype: str, question: dict[str, Any],
                               plan: dict[str, Any], previous_questions: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    from app.online.difficulty_policy import POLICY
+    if state.get("difficulty_policy") == POLICY:
+        return deepcopy(question), {"status": "not_needed"}
     requested = str(plan.get("requested_difficulty") or state.get("difficulty") or "mix")
     actual = str(plan.get("actual_difficulty") or plan.get("difficulty") or requested)
     if requested == "mix" or actual == requested:

@@ -148,6 +148,7 @@ def _plan_context_for_model(
                     type_profile = type_profiles.get(qtype) or {}
                     plan_by_slot[sid] = {
                         **item,
+                        "difficulty_policy": state.get("difficulty_policy"),
                         "assessment_guidance": {
                             "domains": assessment_profile.get("domains") or [],
                             "educational_level": assessment_profile.get("educational_level") or "unspecified",
@@ -287,6 +288,13 @@ def _regenerate_plan_slot(
         f"[source_chunk_id={chunk_id}]\n{text}" for chunk_id, text in sources.items()
     )
     generation_plan = {**plan, "assigned_sources": sources}
+    from app.online import difficulty_policy as policy
+    if policy.applies(state):
+        record = (state.get("difficulty_adaptation_records") or {}).get(sid) or {}
+        generation_plan["previous_student_visible_work"] = record.get("v5_demand_reference") or {
+            key: current[key] for key in ("question", "statement", "equation", "term", "options")
+            if key in current
+        }
     if plan.get("task_reused") and not generation_plan.get("previous_task_questions"):
         related_slots = set(str(value) for value in plan.get("forced_duplicate_slot_ids") or [])
         generation_plan["previous_task_questions"] = [
@@ -339,6 +347,8 @@ def _regenerate_plan_slot(
         return False, [*warnings, f"repair: normal generator did not replace slot {sid}"]
 
     replacement = candidates[0]
+    if generation_plan.get("previous_student_visible_work"):
+        replacement["post_generation_rewrite"] = True
     replacement["question_id"] = question_id
     replacement["slot_id"] = sid
     current.clear()

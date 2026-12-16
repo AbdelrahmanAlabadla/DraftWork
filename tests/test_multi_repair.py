@@ -370,6 +370,8 @@ def test_every_supported_failure_code_has_route_or_explicit_block(role, codes):
             qtype, fields = "mcq", ["options"]
         if code == "invalid_word_bank":
             qtype, fields = "fill_in_the_blank", ["distractors"]
+        if code == "answer_leakage":
+            fields = ["question"]
         route = build_repair_route(qtype, _verdict(_issue(role, code, fields)))
         if role == "grounding" and code == "insufficient_evidence":
             assert route["status"] == "VALIDATION_BLOCKED"

@@ -95,6 +95,7 @@ def decide_recovery(
     observed_peak = 0
 
     def call(batch: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        from app.online import difficulty_policy as policy
         nonlocal active_calls, observed_peak
         ids = [str(item["question_id"]) for item in batch]
         started = time.perf_counter()
@@ -110,7 +111,10 @@ def decide_recovery(
                 schema_name="task_alignment_recovery_decision_response",
                 agent="task_alignment_validator", operation="recovery_decision",
                 item_count=len(batch), expected_ids=ids, expected_id_field="question_id",
-                system_prompt=SYSTEM_PROMPT, temperature=0.0,
+                system_prompt=SYSTEM_PROMPT + (
+                    policy.RECOVERY_DECISION if any(policy.applies(row.get("assignment") or {}) for row in batch)
+                    else ""
+                ), temperature=0.0,
                 max_tokens=config.RECOVERY_DECISION_MAX_TOKENS,
                 timeout=config.VALIDATOR_REQUEST_TIMEOUT_SECONDS,
             )

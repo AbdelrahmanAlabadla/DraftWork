@@ -1068,7 +1068,7 @@ def build_prompt(
 
         f"{_OUTPUT_DIRECTIVE}"
     )
-    return SYSTEM_PROMPT, user_prompt
+    return _generation_system_prompt(planned_items), user_prompt
 
 
 def _json_value(value: Any) -> str:
@@ -1083,14 +1083,18 @@ def _regeneration_context(item: dict[str, Any]) -> str | None:
     code = item.get("recovery_failure_code")
     reason = item.get("recovery_failure_reason")
     attempt = item.get("recovery_attempt")
-    if code in (None, "") and reason in (None, "") and attempt in (None, ""):
+    reference = item.get("previous_student_visible_work")
+    if code in (None, "") and reason in (None, "") and attempt in (None, "") and not reference:
         return None
     bounded_reason = str(reason or "")[:_RECOVERY_FAILURE_REASON_MAX_CHARS]
     return _json_value({
         "previous_failure_code": str(code or "validation_failure"),
         "previous_failure_reason": bounded_reason,
         "recovery_attempt": attempt,
+        **({"previous_student_visible_work": reference} if reference else {}),
         "required_correction": (
+            "Correct the defect and preserve comparable supported cognitive work when feasible."
+            if reference else
             "Generate a replacement that satisfies this plan entry's task, selected "
             "variation, required givens, reasoning requirements, difficulty, and assigned "
             "evidence, while avoiding the identified defect."
@@ -1496,6 +1500,17 @@ def _entry_bounded_context(
     return prompt_json({"legacy_context": fallback})
 
 
+def _generation_system_prompt(planned_items):
+    from app.online import difficulty_policy as policy
+    items = planned_items or []
+    prompt = SYSTEM_PROMPT
+    if any(policy.applies(item) for item in items):
+        prompt += policy.AUTHOR_LEAKAGE
+    if any(item.get("previous_student_visible_work") for item in items):
+        prompt += policy.GENERATION
+    return prompt
+
+
 def build_fitb_items_prompt(
     count: int,
     answer_by_slot: dict[str, str],
@@ -1548,7 +1563,7 @@ def build_fitb_items_prompt(
 
         f"{_OUTPUT_DIRECTIVE}"
     )
-    return SYSTEM_PROMPT, user_prompt
+    return _generation_system_prompt(planned_items), user_prompt
 
 
 
@@ -1675,7 +1690,7 @@ def build_obj_bundled_prompt(
 
         f"{_OUTPUT_DIRECTIVE}"
     )
-    return SYSTEM_PROMPT, user_prompt
+    return _generation_system_prompt([*mcq_planned, *tf_planned]), user_prompt
 
 
 def build_validation_repair_prompt(
