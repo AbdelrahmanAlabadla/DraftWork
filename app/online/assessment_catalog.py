@@ -8,6 +8,7 @@ import re
 import tempfile
 import time
 import unicodedata
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from copy import deepcopy
@@ -18,7 +19,7 @@ from pydantic import ConfigDict, Field, StrictBool, ValidationError, model_valid
 
 from app import config
 from app.llm.client import request_structured
-from app.llm.prompt_data import chunk_evidence, prompt_json
+from app.llm.prompt_data import chunk_evidence, prompt_json, secured_instructions
 from app.llm.factory import (
     assessment_compiler_identity,
     create_assessment_compiler_client,
@@ -33,6 +34,7 @@ from app.llm.schemas import (
     StrictOutputModel,
     TaskVariation,
     TransformationGrant,
+    strict_json_schema,
 )
 from app.logging_conf import get_logger
 from app.online.semantic_keys import formula_semantic_key
@@ -253,6 +255,7 @@ def compatible_task_inventory(
     requested_difficulty: str, *, excluding_slot_id: str = "",
     excluded_task_ids: set[str] | None = None,
     active_slot_ids: set[str] | None = None,
+    compatible_task_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     if qtype == "fill_in_the_blank":
         entries = [
@@ -298,7 +301,7 @@ def compatible_task_inventory(
     indexed_ids = set((catalog.get("tasks_by_question_type") or {}).get(qtype) or [])
     profile = catalog.get("assessment_profile") or {}
     valid_chunks = set(map(str, catalog.get("selected_chunk_ids") or [])) or None
-    compatible_ids = {
+    compatible_ids = compatible_task_ids if compatible_task_ids is not None else {
         str(task.get("task_id"))
         for task in catalog.get("tasks") or []
         if task.get("task_id")
@@ -533,7 +536,11 @@ class _CatalogRetryCheckpoint(StrictOutputModel):
 
 
 CATALOG_CONTRACT_VERSION = "catalog-v14-variation-evidence-flexibility-contract"
-CATALOG_BATCHING_VERSION = "parent-isolated-budget-v2"
+CATALOG_BATCHING_VERSION = "source-order-three-budget-v3"
+CATALOG_BATCH_OUTPUT_TOKENS = 18000
+CATALOG_BATCH_SYSTEM_PROMPT = (
+    "Compile a complete, non-redundant assessment ontology grounded only in this evidence batch."
+)
 
 
 def _completed_json_objects(text: str) -> list[dict[str, Any]]:
@@ -2446,7 +2453,12 @@ def _compatible_compiler_seed(
 def _catalog_evidence_registry(
     batch: list[dict[str, Any]], batch_id: str,
 ) -> str:
-    """Render one unambiguous parent/child registry for the compiler."""
+    """Render selected retrieval children with their parent metadata.
+
+    Retrieval supplies child bodies only, including the single child used
+    for a standalone section. Substituting the parent body would break
+    child-scoped evidence and could disclose unselected passages.
+    """
     records = chunk_evidence(batch)
     for record, chunk in zip(records, batch):
         record["parent_id"] = chunk.get("parent_id")
@@ -3415,108 +3427,71 @@ def rank_task_variation_candidates(
 def _balanced_catalog_batches(
     chunks: list[dict[str, Any]], limit: int | None = None,
 ) -> list[list[dict[str, Any]]]:
-    """Return deterministic, parent-isolated batches in original source order.
-
-    A parent remains intact when it fits the child budget. Oversized parents
-    are split deterministically by child order. Missing parent metadata is
-    explicit and isolates that child; no textual parent inference is attempted.
-    """
+    """Pack consecutive whole selections without altering their evidence IDs."""
     if not chunks:
         return []
-    max_children = max(
-        1, int(limit if limit is not None else config.CATALOG_BATCH_MAX_CHILDREN)
-    )
+    max_children = min(3, max(1, int(limit if limit is not None else config.CATALOG_BATCH_MAX_CHILDREN)))
 
-    def source_order(indexed: tuple[int, dict[str, Any]]) -> tuple[Any, ...]:
+    def source_order(indexed: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
         index, chunk = indexed
-        child_order = chunk.get("child_order", chunk.get("chunk_order"))
         try:
-            numeric_order = int(child_order)
+            return 0, int(chunk.get("child_order", chunk.get("chunk_order"))), index
         except (TypeError, ValueError):
-            numeric_order = None
-        return (
-            0 if numeric_order is not None else 1,
-            numeric_order if numeric_order is not None else index,
-            index,
-        )
+            return 1, index, index
 
-    # Retrieval preserves caller selection order, which differs between the UI,
-    # resumed jobs, and workers. Canonicalize before deriving batches and the
-    # cache identity so the same processed selection cannot trigger recompilation.
-    ordered_chunks = [chunk for _index, chunk in sorted(
-        enumerate(chunks), key=source_order,
-    )]
-    parent_groups: dict[str, list[dict[str, Any]]] = {}
-    parent_order: list[str] = []
-    selected_ids: list[str] = []
-    seen_ids: set[str] = set()
-    for index, chunk in enumerate(ordered_chunks):
+    ordered = [chunk for _, chunk in sorted(enumerate(chunks), key=source_order)]
+    seen = set()
+    # UTF-8 bytes conservatively bound byte-based provider tokenization. Reserve
+    # the unchanged response ceiling and the larger (profile-bearing) envelope.
+    # Retry diagnostics are provider-generated and handled by existing recovery.
+    schema = prompt_json(strict_json_schema(CompactCatalogBatchWithProfileResponse))
+    envelope = _catalog_prompt("", "en", [], domain_type="non_stem", subject="")
+    system = secured_instructions(CATALOG_BATCH_SYSTEM_PROMPT)
+    input_budget = config.GENERATION_CONTEXT_TOKENS - CATALOG_BATCH_OUTPUT_TOKENS
+    fixed_bytes = len((schema + envelope + system).encode("utf8"))
+    for chunk in ordered:
         child_id = str(chunk.get("child_id") or "").strip()
         if not child_id:
+            raise CatalogBatchAssignmentError("selected chunk has no child_id")
+        if child_id in seen:
+            raise CatalogBatchAssignmentError(f"selected child ID appears more than once: {child_id}")
+        seen.add(child_id)
+
+    def fits(batch: list[dict[str, Any]]) -> bool:
+        # A placeholder as wide as the largest possible batch ordinal also
+        # bounds the encoded registry ID when evaluating candidate partitions.
+        evidence = _catalog_evidence_registry(batch, f"batch_{len(ordered)}")
+        ids = prompt_json([item["child_id"] for item in batch])
+        return fixed_bytes + len((evidence + ids).encode("utf8")) <= input_budget
+
+    # Fewest contiguous batches first, then fewest cuts within the same parent.
+    # The bound of three makes this a linear pass over the selected chunks.
+    size = len(ordered)
+    costs = [(0, 0)] * (size + 1)
+    stops = [size] * size
+    for start in range(size-1, -1, -1):
+        options = []
+        for stop in range(start+1, min(size, start+max_children)+1):
+            if not fits(ordered[start:stop]):
+                break
+            parent = ordered[stop-1].get("parent_id")
+            breaks_topic = stop < size and bool(parent) and parent == ordered[stop].get("parent_id")
+            suffix_batches, suffix_cuts = costs[stop]
+            options.append((suffix_batches+1, suffix_cuts+int(breaks_topic), -stop))
+        if not options:
             raise CatalogBatchAssignmentError(
-                f"selected chunk at source position {index} has no child_id"
+                f"Selected child {ordered[start]['child_id']} exceeds the catalog input budget as a whole chunk"
             )
-        if child_id in seen_ids:
-            raise CatalogBatchAssignmentError(
-                f"selected child ID appears more than once: {child_id}"
-            )
-        seen_ids.add(child_id)
-        selected_ids.append(child_id)
-        parent_id = str(chunk.get("parent_id") or "").strip()
-        parent_key = parent_id or f"__missing_parent__:{child_id}"
-        if not parent_id:
-            logger.warning(
-                "Catalog child has no parent metadata; isolating child | child_id=%s",
-                child_id,
-            )
-        if parent_key not in parent_groups:
-            parent_groups[parent_key] = []
-            parent_order.append(parent_key)
-        parent_groups[parent_key].append(chunk)
-    batches: list[list[dict[str, Any]]] = []
-    for parent_key in parent_order:
-        group = parent_groups[parent_key]
-        batches.extend(
-            group[offset:offset + max_children]
-            for offset in range(0, len(group), max_children)
-        )
-    assigned = [
-        str(chunk.get("child_id") or "") for batch in batches for chunk in batch
-    ]
-    if set(assigned) != set(selected_ids) or len(assigned) != len(selected_ids):
-        raise CatalogBatchAssignmentError(
-            "catalog batch assignment omitted or added selected children"
-        )
-    if any(not batch for batch in batches) or len(set(assigned)) != len(assigned):
-        raise CatalogBatchAssignmentError(
-            "catalog batch assignment contains an empty batch or duplicate child"
-        )
-    # Parent isolation necessarily changes the global order when source rows for
-    # different parents are interleaved. The required ordering invariant is the
-    # original child order *within each parent*, not the flattened global order.
-    assigned_by_parent: dict[str, list[str]] = {key: [] for key in parent_order}
-    for batch in batches:
-        batch_parent_keys = {
-            (str(chunk.get("parent_id") or "").strip()
-             or f"__missing_parent__:{str(chunk.get('child_id') or '').strip()}")
-            for chunk in batch
-        }
-        if len(batch_parent_keys) != 1:
-            raise CatalogBatchAssignmentError(
-                "catalog batch contains children from more than one parent"
-            )
-        parent_key = next(iter(batch_parent_keys))
-        assigned_by_parent.setdefault(parent_key, []).extend(
-            str(chunk.get("child_id") or "") for chunk in batch
-        )
-    for parent_key in parent_order:
-        expected = [
-            str(chunk.get("child_id") or "") for chunk in parent_groups[parent_key]
-        ]
-        if assigned_by_parent.get(parent_key) != expected:
-            raise CatalogBatchAssignmentError(
-                f"catalog batch assignment changed child order for parent {parent_key}"
-            )
+        batches_left, cuts, neg_stop = min(options)
+        costs[start] = batches_left, cuts
+        stops[start] = -neg_stop
+
+    batches = []
+    start = 0
+    while start < size:
+        stop = stops[start]
+        batches.append(ordered[start:stop])
+        start = stop
     return batches
 
 
@@ -3643,6 +3618,8 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
     compiler_identity = {
         **compiler_identity,
         "batching": CATALOG_BATCHING_VERSION,
+        "batch_child_limit": min(3, config.CATALOG_BATCH_MAX_CHILDREN),
+        "batch_context_budget": config.GENERATION_CONTEXT_TOKENS,
         "source_membership_sha256": hashlib.sha256(
             json.dumps(sorted(membership), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
@@ -3783,11 +3760,8 @@ def prepare_assessment_catalog(state: dict[str, Any]) -> dict[str, Any]:
                         agent="assessment_compiler",
                         operation="assessment_catalog_batch",
                         item_count=max(1, len(batch)),
-                        system_prompt=(
-                            "Compile a complete, non-redundant assessment ontology "
-                            "grounded only in this evidence batch."
-                        ),
-                        temperature=0.1, max_tokens=18000,
+                        system_prompt=CATALOG_BATCH_SYSTEM_PROMPT,
+                        temperature=0.1, max_tokens=CATALOG_BATCH_OUTPUT_TOKENS,
                     )
                     normalized_result = _validate_completed_batch(
                         result, response_model=response_model,
@@ -4751,6 +4725,71 @@ def apply_difficulty_fallback_metadata(
     return item
 
 
+def rank_fitb_replacement_inventory(
+    catalog: dict[str, Any], plans: list[dict[str, Any]], slot_id: str,
+    active_slot_ids: set[str],
+) -> Iterator[dict[str, Any]]:
+    """Rank cloze entries once for a pool without explicit answer exclusions."""
+    current_id = None
+    usage: dict[str, int] = {}
+    for plan in plans:
+        for values in (plan.get("items") or {}).values():
+            for item in values or []:
+                sid = str(item.get("slot_id") or "")
+                if sid not in active_slot_ids:
+                    continue
+                entry_id = str(item.get("fitb_entry_id") or "")
+                if sid == slot_id:
+                    if current_id is None:
+                        current_id = entry_id
+                elif entry_id:
+                    usage[entry_id] = usage.get(entry_id, 0) + 1
+    entries = [e for e in catalog.get("fitb_bank") or []
+               if e.get("fitb_entry_id") and not e.get("alias_of_fitb_entry_id")]
+    return iter(sorted(entries, key=lambda e: (
+        str(e["fitb_entry_id"]) == current_id,
+        usage.get(str(e["fitb_entry_id"]), 0),
+        str(e.get("normalized_answer") or ""),
+        str(e["fitb_entry_id"]),
+    )))
+
+
+def build_replacement_inventory(
+    catalog: dict[str, Any], plans: list[dict[str, Any]], qtype: str,
+    active_slot_ids: set[str], exclude_variation_ids: set[str] | None,
+    difficulties: tuple[str, ...],
+) -> tuple[set[str], dict[str, Iterator[tuple[Any, ...]]]]:
+    """Build forward-only rankings for one fixed plan snapshot."""
+    profile = catalog.get("assessment_profile") or {}
+    valid_chunks = set(map(str, catalog.get("selected_chunk_ids") or [])) or None
+    indexed = set((catalog.get("tasks_by_question_type") or {}).get(qtype) or [])
+    compatible_ids = set()
+    candidates = []
+    for task in catalog.get("tasks") or []:
+        variants = eligible_task_variation_candidates(
+            task, qtype, assessment_profile=profile, valid_chunk_ids=valid_chunks,
+        )
+        task_id = str(task.get("task_id") or "")
+        if task_id and variants and (task_id in indexed if indexed else qtype in (task.get("allowed_question_types") or [])):
+            compatible_ids.add(task_id)
+        level = _native_difficulty(task) or "medium"
+        candidates.extend((task, level, v) for v in variants
+                          if str(v.get("variation_id") or "") not in (exclude_variation_ids or ()))
+    usage = {}
+    for plan in plans:
+        for values in (plan.get("items") or {}).values():
+            for item in values or []:
+                if str(item.get("slot_id") or "") in active_slot_ids and item.get("task_id"):
+                    task_id = str(item["task_id"])
+                    usage[task_id] = usage.get(task_id, 0) + 1
+    return compatible_ids, {
+        difficulty: iter(rank_task_variation_candidates(
+            candidates, question_type=qtype, requested_difficulty=difficulty, task_usage=usage,
+        ))
+        for difficulty in difficulties
+    }
+
+
 def catalog_exhaustion_replacement(
     catalog: dict[str, Any], plans: list[dict[str, Any]], slot_id: str,
     qtype: str, requested_difficulty: str, *,
@@ -4761,6 +4800,8 @@ def catalog_exhaustion_replacement(
     active_slot_ids: set[str] | None = None,
     prefer_task_id: str | None = None,
     exclude_variation_ids: set[str] | None = None,
+    prepared_fitb: Iterator[dict[str, Any]] | None = None,
+    prepared_inventory: tuple[set[str], dict[str, Iterator[tuple[Any, ...]]]] | None = None,
 ) -> dict[str, Any] | None:
     """Reserve a bounded replacement, ranked against the active exam when supplied."""
     if qtype == "fill_in_the_blank":
@@ -4774,13 +4815,6 @@ def catalog_exhaustion_replacement(
         ), {})
         current_id = str(current.get("fitb_entry_id") or "")
         excluded = {str(value) for value in (excluded_task_ids or set()) if str(value)}
-        entries = [
-            entry for entry in catalog.get("fitb_bank") or []
-            if entry.get("fitb_entry_id") and not entry.get("alias_of_fitb_entry_id")
-            and str(entry.get("fitb_entry_id")) not in excluded
-        ]
-        if not entries:
-            return None
         represented = [
             item for item in all_items if str(item.get("slot_id") or "") != slot_id
         ]
@@ -4789,30 +4823,44 @@ def catalog_exhaustion_replacement(
             entry_id = str(item.get("fitb_entry_id") or "")
             if entry_id:
                 usage[entry_id] = usage.get(entry_id, 0) + 1
-        unused = [
-            entry for entry in entries
-            if usage.get(str(entry["fitb_entry_id"]), 0) == 0
-            and str(entry["fitb_entry_id"]) != current_id
-        ]
-        alternatives = [
-            entry for entry in entries
-            if usage.get(str(entry["fitb_entry_id"]), 0) > 0
-            and str(entry["fitb_entry_id"]) != current_id
-        ]
-        original = [entry for entry in entries if str(entry["fitb_entry_id"]) == current_id]
-        tier = unused or alternatives or original
-        if not tier:
-            return None
-        selected = min(tier, key=lambda entry: (
-            usage.get(str(entry["fitb_entry_id"]), 0),
-            int(normalize_fitb_answer_key(entry.get("answer")) in {
-                normalize_fitb_answer_key(value) for value in (used_fitb_answer_keys or set())
-            }),
-            str(entry.get("normalized_answer") or ""),
-            str(entry["fitb_entry_id"]),
-        ))
-        selected_id = str(selected["fitb_entry_id"])
-        reused = not bool(unused)
+        if prepared_fitb is not None:
+            selected = next((e for e in prepared_fitb if str(e["fitb_entry_id"]) not in excluded), None)
+            if selected is None:
+                return None
+            selected_id = str(selected["fitb_entry_id"])
+            reused = selected_id == current_id or bool(usage.get(selected_id))
+        else:
+            entries = [
+                entry for entry in catalog.get("fitb_bank") or []
+                if entry.get("fitb_entry_id") and not entry.get("alias_of_fitb_entry_id")
+                and str(entry.get("fitb_entry_id")) not in excluded
+            ]
+            if not entries:
+                return None
+            unused = [
+                entry for entry in entries
+                if usage.get(str(entry["fitb_entry_id"]), 0) == 0
+                and str(entry["fitb_entry_id"]) != current_id
+            ]
+            alternatives = [
+                entry for entry in entries
+                if usage.get(str(entry["fitb_entry_id"]), 0) > 0
+                and str(entry["fitb_entry_id"]) != current_id
+            ]
+            original = [entry for entry in entries if str(entry["fitb_entry_id"]) == current_id]
+            tier = unused or alternatives or original
+            if not tier:
+                return None
+            selected = min(tier, key=lambda entry: (
+                usage.get(str(entry["fitb_entry_id"]), 0),
+                int(normalize_fitb_answer_key(entry.get("answer")) in {
+                    normalize_fitb_answer_key(value) for value in (used_fitb_answer_keys or set())
+                }),
+                str(entry.get("normalized_answer") or ""),
+                str(entry["fitb_entry_id"]),
+            ))
+            selected_id = str(selected["fitb_entry_id"])
+            reused = not bool(unused)
         replacement = materialize_fitb_plan_item(
             selected, slot_id, "easy" if requested_difficulty == "mix" else requested_difficulty
         )
@@ -4826,15 +4874,15 @@ def catalog_exhaustion_replacement(
         )
         replacement.update({
             "catalog_replacement_stage": (
-                "unused_fitb_entry" if unused
-                else "reused_fitb_entry_after_bank_exhaustion" if alternatives
+                "unused_fitb_entry" if not reused
+                else "reused_fitb_entry_after_bank_exhaustion" if selected_id != current_id
                 else "regenerated_original_fitb_entry"
             ),
             "fitb_entry_reused": reused,
             "task_reused": False,
             "reuse_reason": "no_unused_compatible_fitb_entry" if reused else None,
             "reused_fitb_entry_id": selected_id if reused else None,
-            "reused_due_to_catalog_exhaustion": bool(reused and alternatives),
+            "reused_due_to_catalog_exhaustion": bool(reused and selected_id != current_id),
             "forced_duplicate_slot_ids": list(dict.fromkeys([
                 *related_slots,
                 *(str(value) for value in (forced_duplicate_slot_ids or []) if str(value)),
@@ -4854,6 +4902,7 @@ def catalog_exhaustion_replacement(
         catalog, plans, qtype, requested_difficulty, excluding_slot_id=slot_id,
         excluded_task_ids=excluded_task_ids,
         active_slot_ids=active_slot_ids,
+        compatible_task_ids=prepared_inventory[0] if prepared_inventory is not None else None,
     )
     all_items = [
         item for plan in plans for values in (plan.get("items") or {}).values()
@@ -4959,21 +5008,22 @@ def catalog_exhaustion_replacement(
     excluded_variation_ids = {
         str(value) for value in (exclude_variation_ids or set()) if str(value)
     }
-    for task in catalog.get("tasks") or []:
-        level = _native_difficulty(task) or "medium"
-        variations = [
-            variation for variation in eligible_task_variation_candidates(
-                task, qtype, assessment_profile=profile, valid_chunk_ids=valid_chunks,
-            )
-            if str(variation.get("variation_id") or "") not in excluded_variation_ids
-        ]
-        if (
-            variations
-            and str(task.get("task_id") or "") not in {
-                str(value) for value in (excluded_task_ids or set()) if str(value)
-            }
-        ):
-            compatible.extend((task, level, variation) for variation in variations)
+    if prepared_inventory is None:
+        for task in catalog.get("tasks") or []:
+            level = _native_difficulty(task) or "medium"
+            variations = [
+                variation for variation in eligible_task_variation_candidates(
+                    task, qtype, assessment_profile=profile, valid_chunk_ids=valid_chunks,
+                )
+                if str(variation.get("variation_id") or "") not in excluded_variation_ids
+            ]
+            if (
+                variations
+                and str(task.get("task_id") or "") not in {
+                    str(value) for value in (excluded_task_ids or set()) if str(value)
+                }
+            ):
+                compatible.extend((task, level, variation) for variation in variations)
 
     # Shared selection contract for Recovery and Catalog exhaustion. Task and
     # variation preferences from an LLM or preplanned backup cannot bypass it.
@@ -4982,13 +5032,17 @@ def catalog_exhaustion_replacement(
         task_id = str(item.get("task_id") or "")
         if task_id:
             usage_count[task_id] = usage_count.get(task_id, 0) + 1
-    ranked = rank_task_variation_candidates(
-        compatible, question_type=qtype,
-        requested_difficulty=requested_difficulty, task_usage=usage_count,
-    )
-    if not ranked:
+    if prepared_inventory is None:
+        ranked = rank_task_variation_candidates(
+            compatible, question_type=qtype,
+            requested_difficulty=requested_difficulty, task_usage=usage_count,
+        )
+    else:
+        ranked = prepared_inventory[1][requested_difficulty]
+    selected = next((entry for entry in ranked if str(entry[0].get("task_id") or "") not in excluded_ids), None)
+    if selected is None:
         return None
-    task, level, variation = ranked[0]
+    task, level, variation = selected
     selected_task_id = str(task.get("task_id") or "")
     reused = usage_count.get(selected_task_id, 0) > 0
     replacement = materialize_plan_item(

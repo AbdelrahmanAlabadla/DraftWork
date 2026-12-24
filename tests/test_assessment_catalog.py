@@ -1664,3 +1664,59 @@ def test_catalog_fitb_prompt_requires_category_member_disambiguation():
     assert "member or subtype" in prompt
     assert "الروافع" in prompt
     assert "الأسطح المائلة" in prompt
+
+
+def test_prepared_recovery_pool_matches_repeated_selection_with_reuse_and_exclusions():
+    from app.online.duplicate_pipeline import _candidate_pool
+
+    tasks = [_equation_task(i, "shared", i) for i in ("b", "c", "a", "d")]
+    data = {"tasks": tasks}
+    for occupied in ("b", "c"):
+        plans = [{"items": {"equation": [
+            {"slot_id": "replace", "task_id": "a"},
+            {"slot_id": "occupied", "task_id": occupied},
+        ]}}]
+        active = {"replace", "occupied"}
+        excluded = {"d"}
+        expected = []
+        while True:
+            item = catalog.catalog_exhaustion_replacement(
+                data, plans, "replace", "equation", "mix",
+                active_slot_ids=active, excluded_task_ids=excluded,
+            )
+            if item is None:
+                break
+            expected.append(item)
+            excluded.add(item["task_id"])
+        actual = _candidate_pool(data, plans, "replace", "equation", "mix", active, {"d"})
+        assert expected
+        assert actual == expected
+
+
+def test_prepared_cloze_pool_preserves_unused_reused_and_original_tiers():
+    from app.online.duplicate_pipeline import _candidate_pool
+
+    ids = ("original", "used", "fresh", "alias")
+    bank = [{"fitb_entry_id": i, "answer": i, "normalized_answer": i,
+             "evidence_chunk_id": "c1", "clue_basis": f"clue for {i}"} for i in ids]
+    bank[-1]["alias_of_fitb_entry_id"] = "fresh"
+    data = {"fitb_bank": bank}
+    plans = [{"items": {"fill_in_the_blank": [
+        {"slot_id": "replace", "fitb_entry_id": "original"},
+        {"slot_id": "occupied", "fitb_entry_id": "used"},
+    ]}}]
+    active = {"replace", "occupied"}
+    expected = []
+    seen = set()
+    while True:
+        item = catalog.catalog_exhaustion_replacement(
+            data, plans, "replace", "fill_in_the_blank", "mix",
+            active_slot_ids=active, excluded_task_ids=seen,
+        )
+        if item is None:
+            break
+        expected.append(item)
+        seen.add(item["fitb_entry_id"])
+    actual = _candidate_pool(data, plans, "replace", "fill_in_the_blank", "mix", active, set(), limit=10)
+    assert [item["fitb_entry_id"] for item in actual] == ["fresh", "used", "original"]
+    assert actual == expected

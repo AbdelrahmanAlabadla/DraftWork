@@ -50,7 +50,13 @@ def processing_versions() -> dict[str, str]:
     def code_hash(relative: str) -> str:
         return hashlib.sha256((app_root / relative).read_bytes()).hexdigest()
 
+    v3 = {}
+    if config.V3_OFFLINE_ENABLED:
+        v3 = {f"v3/{file.name}": hashlib.sha256(file.read_bytes()).hexdigest()
+              for file in sorted((app_root / "offline" / "v3").glob("*.py"))}
+        v3["hierarchy_contract"] = "v3-recursive-1"
     return {
+        **v3,
         "parser": config.PARSER_PIPELINE_VERSION,
         "parser_code_sha256": code_hash("offline/parser.py"),
         "parser_items_code_sha256": code_hash("offline/parser_items.py"),
@@ -183,6 +189,10 @@ def materialize_for_document(
         parent_ids[old] = new
         parent["parent_id"] = new
         parent["document_id"] = document_id
+    for parent in structure.get("parents") or []:
+        ancestor = parent.get("hierarchy_parent_id")
+        if ancestor is not None:
+            parent["hierarchy_parent_id"] = parent_ids[ancestor]
     for child in structure.get("children") or []:
         old = str(child.get("child_id") or "")
         child_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"genexam:{document_id}:child:{old}"))

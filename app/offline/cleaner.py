@@ -443,7 +443,7 @@ def _detect_headers_footers(pages: list[dict[str, Any]]) -> set[str]:
     return repeated
 
 
-def _classify_paragraph(text: str, repeated_keys: set[str]) -> str | None:
+def _classify_paragraph(text: str, repeated_keys: set[str], *, defer_notices: bool = False) -> str | None:
     """Return the junk category for a cleaned paragraph, or ``None`` to keep it.
 
     Deliberately conservative: any doubt about a paragraph being real content
@@ -469,7 +469,7 @@ def _classify_paragraph(text: str, repeated_keys: set[str]) -> str | None:
         return CATEGORY_DECORATIVE if len(stripped) >= 3 else CATEGORY_EMPTY
 
     # Copyright / publisher / boilerplate.
-    if _BOILERPLATE_RE.search(stripped) or _COPYRIGHT_RE.search(stripped):
+    if not defer_notices and (_BOILERPLATE_RE.search(stripped) or _COPYRIGHT_RE.search(stripped)):
         return CATEGORY_COPYRIGHT
 
     # Watermark / document stamp (only when it is a short standalone phrase).
@@ -559,7 +559,7 @@ def _unlocated_chart_table_copies(items: list[dict[str, Any]]) -> set[int]:
 
 
 def clean_pages_with_stats(
-    pages: list[dict[str, Any]],
+    pages: list[dict[str, Any]], *, defer_notices: bool = False,
 ) -> tuple[list[dict[str, Any]], CleaningStats]:
     """Clean LlamaParse pages and return a per-category removal report.
 
@@ -635,7 +635,7 @@ def clean_pages_with_stats(
                     stats.by_category[CATEGORY_DUPLICATE] += 1
                 continue
 
-            category = _classify_paragraph(base, repeated)
+            category = _classify_paragraph(base, repeated, defer_notices=defer_notices)
             if category is not None:
                 stats.paragraphs_removed += 1
                 stats.by_category[category] += 1
@@ -709,9 +709,9 @@ def clean_pages_with_stats(
     return cleaned_pages, stats
 
 
-def clean_pages(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def clean_pages(pages: list[dict[str, Any]], *, defer_notices: bool = False) -> list[dict[str, Any]]:
     """Clean LlamaParse pages. Returns only the cleaned page list."""
-    cleaned, _ = clean_pages_with_stats(pages)
+    cleaned, _ = clean_pages_with_stats(pages, defer_notices=defer_notices)
     return cleaned
 
 

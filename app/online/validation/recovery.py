@@ -2129,7 +2129,7 @@ def _ensure_recovery_v3_decisions(
             candidates = _candidate_pool(
                 state.get("assessment_catalog") or {}, state.get("plans") or [],
                 slot_id, str(target.get("question_type") or ""),
-                str(state.get("difficulty") or "mix"), active_slots, set(),
+                str(state.get("difficulty") or "mix"), active_slots, set(), limit=20,
                 exclude_variation_ids={selected_id} if selected_id else set(),
             )
             catalog_alternatives = [{

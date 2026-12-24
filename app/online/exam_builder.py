@@ -44,6 +44,7 @@ from app.online.eval_stats import (
     record_shortfall_result,
 )
 from app.online.graph import get_exam_graph
+from app.online.word_bank import select_bank, select_for_plan, synchronize_section
 from app.online.models import (
     TYPE_ORDER,
     authoritative_givens,
@@ -56,7 +57,7 @@ from app.online.models import (
     split_valid_invalid,
 )
 
-PLAN_SCHEMA_VERSION = "plan-v13-graph-tri-state"
+PLAN_SCHEMA_VERSION = "plan-v14-typed-checkpoint"
 
 
 def _dispatch_generation_jobs(
@@ -1277,6 +1278,7 @@ def _generate_fitb_items(
     planned_items: list[dict[str, Any]],
     answer_by_slot: dict[str, str],
     context: str,
+    selection: dict[str, Any],
     difficulty: str,
     model_number: int,
     within_model: list[dict[str, Any]],
@@ -1313,6 +1315,7 @@ def _generate_fitb_items(
             {item["slot_id"]: answer_by_slot[item["slot_id"]] for item in remaining_plan},
             context, difficulty=difficulty,
             model_number=model_number, planned_items=remaining_plan, language=language,
+            word_bank=selection["bank"],
         )
         try:
             from app.logging_conf import set_llm_attribution
@@ -1357,19 +1360,18 @@ def _generate_fitb_items(
             if not isinstance(value, dict):
                 continue
             sid = str(value.get("slot_id") or "")
-            plan = pending.get(sid) or {}
+            if sid not in pending:
+                continue
+            plan = pending[sid]
             assembled.append({
                 "slot_id": sid,
                 "fitb_entry_id": plan.get("fitb_entry_id"),
                 "question": value.get("stem"),
                 "answers": [answer_by_slot.get(sid)],
-                "distractors": [value.get("distractor_1"), value.get("distractor_2")],
+                "distractors": list(selection["distractors"]),
             })
         items = [normalize_fitb_item(i) for i in assembled]
         items = [i for i in items if i is not None]
-        for index, item in enumerate(items):
-            if not item.get("slot_id") and index < len(remaining_plan):
-                item["slot_id"] = remaining_plan[index]["slot_id"]
         rejected_count = len(items_raw) - len(items)
         if rejected_count:
             invalid_fitb = [
@@ -1387,18 +1389,6 @@ def _generate_fitb_items(
                 )
                 continue
             expected_answer = answer_by_slot.get(sid)
-            returned_distractors = _clean_fitb_terms(item.get("distractors"))
-            answer_key = fitb_comparison_key(expected_answer)
-            distractor_keys = [fitb_comparison_key(value) for value in returned_distractors]
-            if (
-                len(returned_distractors) != 2
-                or len(set(distractor_keys)) != 2
-                or answer_key in set(distractor_keys)
-            ):
-                warnings.append(
-                    f"fill_in_the_blank attempt {attempt}: slot {sid} returned invalid distractors"
-                )
-                continue
             if _is_semantic_plan_duplicate(
                 sid, global_plan_by_slot or {}, [*within_model, *accepted.values()]
             ):
@@ -1412,7 +1402,7 @@ def _generate_fitb_items(
                 continue
             # Candidate validation is slot-local. The complete shared bank is
             # assembled and checked after every accepted item is available.
-            word_bank = [expected_answer, *returned_distractors]
+            word_bank = [expected_answer, *selection["distractors"]]
             errors = _fitb_errors(
                 {"word_bank": list(word_bank), "items": [item]},
                 1,
@@ -1465,8 +1455,11 @@ def _generate_fitb_type(
     language: str = "en",
     eval_stats: dict[str, Any] | None = None,
     global_plan_by_slot: dict[str, dict[str, Any]] | None = None,
+    selection: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Generate stems/distractors around authoritative catalog-bank answers."""
+    """Generate stems around authoritative catalog-bank answers."""
+    if not selection:
+        return None, ["fill_in_the_blank: insufficient eligible catalog terms for the shared Word Bank"]
     normalized_plan = [
         {**item, "slot_id": sid}
         for sid, item in zip(
@@ -1491,8 +1484,11 @@ def _generate_fitb_type(
         item for item in normalized_plan
         if str(item.get("slot_id") or "") in answer_by_slot
     ]
+    bank_keys = {fitb_comparison_key(term) for term in selection["bank"]}
+    if any(fitb_comparison_key(answer) not in bank_keys for answer in valid_answers):
+        return None, ["fill_in_the_blank: assigned answer is missing from the shared Word Bank"]
     items, item_warnings = _generate_fitb_items(
-        len(answer_plans), answer_plans, answer_by_slot, context, difficulty,
+        len(answer_plans), answer_plans, answer_by_slot, context, selection, difficulty,
         model_number, within_model, previous_exams,
         language=language, eval_stats=eval_stats,
         global_plan_by_slot=global_plan_by_slot,
@@ -1501,13 +1497,7 @@ def _generate_fitb_type(
     if not items:
         warnings.append("fill_in_the_blank: no valid items generated")
         return {"word_bank": [], "items": []}, warnings
-    bank = _synchronize_fitb_shared_bank(items)
-    if not bank:
-        # Keep valid slot output. Shortfall/revalidation may repair the shared
-        # options; a bank defect must never erase unrelated accepted slots.
-        warnings.append("fill_in_the_blank: shared Word Bank could not yet be built")
-    random.shuffle(bank)
-    return {"word_bank": bank, "items": items}, warnings
+    return {"word_bank": selection["bank"], "items": items, "_fitb_selection": selection}, warnings
 
 
 def _generate_obj_bundle(
@@ -2022,6 +2012,7 @@ def _repair_shortfalls(
                         1, one, slot_context(one), difficulty, model_number,
                         within_model, previous_questions, language=language,
                         eval_stats=eval_stats, global_plan_by_slot=global_plan_by_slot,
+                        selection=(questions.get(q) or {}).get("_fitb_selection"),
                     )
                 else:
                     section, twarn = _generate_type_from_plan(
@@ -2065,10 +2056,15 @@ def _repair_shortfalls(
                 for item in normalized_plan.get("fill_in_the_blank", [])
             ]
             global_plan_by_slot[sid] = replacement
+            current_selection = (questions.get("fill_in_the_blank") or {}).get("_fitb_selection")
+            selection = select_bank(
+                [item.get("fitb_answer") for item in normalized_plan["fill_in_the_blank"]],
+                current_selection["reserve"], current_selection,
+            ) if current_selection else None
             section, twarn = _generate_fitb_type(
                 1, [replacement], slot_context([replacement]), difficulty, model_number,
                 [*within_model, *valid_items], previous_questions, language=language,
-                eval_stats=eval_stats, global_plan_by_slot=global_plan_by_slot,
+                eval_stats=eval_stats, global_plan_by_slot=global_plan_by_slot, selection=selection,
             )
             warnings.extend(twarn)
             if section and _section_items(section):
@@ -2102,9 +2098,10 @@ def _append_section(existing: Any, qtype: str, new_section: Any) -> Any:
     if qtype == "fill_in_the_blank":
         old = existing if isinstance(existing, dict) else {"word_bank": [], "items": []}
         items = list(old.get("items") or []) + list((new_section or {}).get("items") or [])
-        bank = _synchronize_fitb_shared_bank(items)
-        random.shuffle(bank)
-        return {"word_bank": bank, "items": items}
+        selection = (new_section or {}).get("_fitb_selection") or old.get("_fitb_selection")
+        if selection:
+            return {"word_bank": selection["bank"], "items": items, "_fitb_selection": selection}
+        return {"word_bank": _synchronize_fitb_shared_bank(items), "items": items}
     return list(existing or []) + list(new_section or [])
 
 
@@ -2426,6 +2423,16 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
             })
             return enriched
 
+        fitb_section = questions.get("fill_in_the_blank") or {}
+        previous_selection = fitb_section.get("_fitb_selection")
+        fitb_selection = select_for_plan(plan_items.get("fill_in_the_blank") or [], catalog, previous_selection)
+        if fitb_selection and fitb_selection != previous_selection:
+            questions["fill_in_the_blank"] = {
+                **fitb_section, "items": fitb_section.get("items", []),
+                "word_bank": fitb_selection["bank"], "_fitb_selection": fitb_selection,
+            }
+            persist_generation_checkpoint()
+
         # The Catalog planner has already reserved stable slots and tasks. Submit
         # one immutable job per slot. The executor is work-conserving: whenever a
         # call finishes the next queued slot starts, up to the configured ceiling.
@@ -2472,7 +2479,7 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
                     1, [item], slot_context, difficulty, model_number,
                     local_within, local_previous, language=language,
                     eval_stats=eval_stats,
-                    global_plan_by_slot=global_plan_by_slot,
+                    global_plan_by_slot=global_plan_by_slot, selection=fitb_selection,
                 )
                 return section or {"word_bank": [], "items": []}, type_warnings
             if qtype in obj_types:
@@ -2546,14 +2553,6 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
             within_model.extend(section_items)
             for item in section_items:
                 _remember_question(qtype, item, seen)
-        # FITB calls produce independent items; only the coordinator owns the
-        # section-level bank so out-of-order workers cannot race shared state.
-        if questions.get("fill_in_the_blank"):
-            fitb_items = _section_items(questions.get("fill_in_the_blank"))
-            questions["fill_in_the_blank"] = {
-                "word_bank": _synchronize_fitb_shared_bank(fitb_items),
-                "items": fitb_items,
-            }
         persist_generation_checkpoint()
 
         # Snapshot accepted output from the original generation calls before
@@ -2609,6 +2608,10 @@ def _generate_exams_node_impl(state: dict[str, Any]) -> dict[str, Any]:
             fitb_entry_replacer=replace_exhausted_fitb_entry,
         )
         model_warnings.extend(repair_warnings)
+        fitb_section = questions.get("fill_in_the_blank")
+        if fitb_section and fitb_section.get("items") and fitb_section.get("_fitb_selection"):
+            synchronize_section(fitb_section)
+
         recovered_fitb_slots = {
             str(item.get("slot_id") or "")
             for item in _section_items(questions.get("fill_in_the_blank"))
@@ -2712,9 +2715,37 @@ def generate_exams_node(state: dict[str, Any]) -> dict[str, Any]:
         )
         return result
 
+    # Persist all model selections before any concurrent generation starts.
+    state = {**state, "generated_exams": deepcopy(state.get("generated_exams") or [])}
+    exams_by_model = {exam["model_number"]: exam for exam in state["generated_exams"]}
+    added_selection = False
+    for plan in state.get("plans") or []:
+        model_number = plan["model_number"]
+        fitb_plan = (plan.get("items") or {}).get("fill_in_the_blank") or []
+        if not fitb_plan:
+            continue
+        exam = exams_by_model.setdefault(model_number, {"model_number": model_number, "questions": {}})
+        questions = exam.setdefault("questions", {})
+        section = questions.get("fill_in_the_blank") or {}
+        previous = section.get("_fitb_selection")
+        selection = select_for_plan(fitb_plan, state.get("assessment_catalog") or {}, previous)
+        if selection and selection != previous:
+            questions["fill_in_the_blank"] = {
+                **section, "items": section.get("items", []),
+                "word_bank": selection["bank"], "_fitb_selection": selection,
+            }
+            added_selection = True
+    state["generated_exams"] = list(exams_by_model.values())
+    audit = state.get("audit_callback")
+    if added_selection and audit:
+        audit("generation", "generation_checkpoint", {"checkpoint_state": {
+            "generated_exams": deepcopy(state["generated_exams"]),
+            "plans": deepcopy(state.get("plans") or []),
+        }})
+
     workers = min(num_models, MAX_PARALLEL_GENERATION_CALLS)
     model_results: dict[int, dict[str, Any]] = {}
-    completed_exams: list[dict[str, Any]] = []
+    checkpoint_exams = dict(exams_by_model)
     completed_plans = deepcopy(state.get("plans") or [])
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
@@ -2725,7 +2756,8 @@ def generate_exams_node(state: dict[str, Any]) -> dict[str, Any]:
             model_number = futures[future]
             result = future.result()
             model_results[model_number] = result
-            completed_exams.extend(deepcopy(result.get("generated_exams") or []))
+            checkpoint_exams.update({exam["model_number"]: deepcopy(exam)
+                                     for exam in result.get("generated_exams") or []})
             result_plans = result.get("plans") or []
             if model_number - 1 < len(result_plans):
                 completed_plans[model_number - 1] = deepcopy(
@@ -2737,7 +2769,7 @@ def generate_exams_node(state: dict[str, Any]) -> dict[str, Any]:
                     "model_number": model_number,
                     "checkpoint_state": {
                         "generated_exams": sorted(
-                            deepcopy(completed_exams),
+                            deepcopy(list(checkpoint_exams.values())),
                             key=lambda exam: int(exam.get("model_number") or 0),
                         ),
                         "plans": deepcopy(completed_plans),
@@ -3106,12 +3138,18 @@ def generate_exams(
         POLICY if POST_GENERATION_DIFFICULTY_ENABLED else "legacy"
     )
     if resume_state:
+        if resume_state.get("plan_schema_version") != PLAN_SCHEMA_VERSION:
+            raise RuntimeError(
+                "Checkpoint pipeline version is incompatible with this build. "
+                "Finish unfinished jobs on their original build before deploying."
+            )
+        if resume_state.get("difficulty_policy") not in {POLICY, "legacy"}:
+            raise RuntimeError("Checkpoint difficulty policy is incompatible with this build.")
         checkpoint_fingerprint = str(resume_state.get("request_fingerprint") or "")
         checkpoint_request = resume_state.get("immutable_request")
         if (
             checkpoint_fingerprint != immutable_fingerprint
             or checkpoint_request != immutable_request
-            or str(resume_state.get("plan_schema_version") or "") != PLAN_SCHEMA_VERSION
         ):
             raise RuntimeError(
                 "Checkpoint compatibility failure: immutable exam request or plan schema does not match this job."

@@ -58,7 +58,7 @@ def _prompt_ids(prompt: str) -> tuple[str, ...]:
     return tuple(json.loads(match.group(1)))
 
 
-def test_parent_batches_are_deterministic_and_oversized_parent_splits_in_order():
+def test_batches_are_deterministic_and_allow_cross_parent_neighbors():
     chunks = [
         {
             "child_id": f"a{index}", "parent_id": "parent-a",
@@ -82,7 +82,7 @@ def test_parent_batches_are_deterministic_and_oversized_parent_splits_in_order()
         ] == expected
 
 
-def test_interleaved_parent_rows_group_without_false_global_order_failure():
+def test_interleaved_parent_rows_preserve_global_order():
     chunks = [
         {"child_id": "a1", "parent_id": "a", "child_order": 1},
         {"child_id": "b1", "parent_id": "b", "child_order": 2},
@@ -92,10 +92,10 @@ def test_interleaved_parent_rows_group_without_false_global_order_failure():
     batches = catalog._balanced_catalog_batches(chunks, 24)
     assert [
         [row["child_id"] for row in batch] for batch in batches
-    ] == [["a1", "a2"], ["b1", "b2"]]
+    ] == [["a1", "b1", "a2"], ["b2"]]
 
 
-def test_batch_assignment_rejects_duplicate_children_and_isolates_missing_parent():
+def test_batch_assignment_rejects_duplicate_children_and_accepts_missing_parent():
     with pytest.raises(catalog.CatalogBatchAssignmentError, match="more than once"):
         catalog._balanced_catalog_batches([
             {"child_id": "c1", "parent_id": "p1"},
@@ -105,7 +105,7 @@ def test_batch_assignment_rejects_duplicate_children_and_isolates_missing_parent
         {"child_id": "c1", "content": "one"},
         {"child_id": "c2", "content": "two"},
     ])
-    assert [[row["child_id"] for row in batch] for batch in batches] == [["c1"], ["c2"]]
+    assert [[row["child_id"] for row in batch] for batch in batches] == [["c1", "c2"]]
 
 
 def test_registry_separates_parent_context_from_allowed_child_evidence():
@@ -233,7 +233,7 @@ def test_job_3787_failure_pattern_gets_targeted_feedback_and_partial_preservatio
 
     monkeypatch.setattr(catalog.config, "ASSESSMENT_CATALOG_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(catalog.config, "CATALOG_BATCH_MAX_ATTEMPTS", 3)
-    monkeypatch.setattr(catalog.config, "CATALOG_BATCH_MAX_CHILDREN", 24)
+    monkeypatch.setattr(catalog.config, "CATALOG_BATCH_MAX_CHILDREN", 2)
     monkeypatch.setattr(
         catalog, "create_assessment_compiler_client",
         lambda **_kwargs: SimpleNamespace(last_usage={}),

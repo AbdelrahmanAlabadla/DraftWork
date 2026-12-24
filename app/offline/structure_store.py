@@ -84,7 +84,34 @@ def build_structure_payload(document_id: str, structure: dict[str, Any]) -> dict
             }
         )
 
+    hierarchy = {}
+    if structure.get("hierarchy_version") == 3:
+        nodes = {section["parent_id"]: {
+            "topic_id": section["parent_id"], "title": section["title"],
+            "child_ids": section["child_ids"], "children": [],
+        } for section in sections}
+        roots = []
+        for parent in structure["parents"]:
+            node = nodes[parent["parent_id"]]
+            ancestor = parent.get("hierarchy_parent_id")
+            if ancestor is None:
+                roots.append(node)
+            else:
+                nodes[ancestor]["children"].append(node)
+        pending = roots.copy()
+        visited = set()
+        while pending:
+            node = pending.pop()
+            if node["topic_id"] in visited:
+                raise ValueError("Repeated V3 topic in hierarchy")
+            visited.add(node["topic_id"])
+            pending.extend(node["children"])
+        if len(visited) != len(nodes):
+            raise ValueError("V3 hierarchy contains unreachable topics")
+        hierarchy = {"hierarchy_version": 3, "topics": roots}
+
     return {
+        **hierarchy,
         "document_id": document_id,
         "domain_type": structure.get("domain_type"),
         "subject": structure.get("subject"),

@@ -24,7 +24,7 @@ from app.offline.semantic_chunker import (
     build_semantic_structure,
     verify_chunk_invariants,
 )
-from app.offline.structure_store import save_structure
+from app.offline.structure_store import build_structure_payload, save_structure
 from app.offline.chunk_store import ChunkStore
 
 logger = get_logger("PIPELINE")
@@ -128,7 +128,8 @@ def run_pipeline(
 
         # --- Stage 2: Clean & normalize for chunk generation ------------------
         t0 = time.perf_counter()
-        pages = clean_pages(raw_pages)
+        pages = (clean_pages(raw_pages, defer_notices=True) if config.V3_OFFLINE_ENABLED
+                 else clean_pages(raw_pages))
         timings["cleaning"] = time.perf_counter() - t0
         if not pages:
             raise PipelineError("Cleaning removed all content")
@@ -153,13 +154,18 @@ def run_pipeline(
 
         # --- Stage 3: Semantic structure generation (parents + children) ----
         t0 = time.perf_counter()
-        chunks = build_semantic_structure(
-            pages,
-            document_id,
-            document_language=document_language,
-            on_stage=on_stage,
-            is_cancelled=is_cancelled,
-        )
+        if config.V3_OFFLINE_ENABLED:
+            from app.offline.v3.pipeline import build_structure
+            chunks = build_structure(pages, document_id, document_language=document_language,
+                                     checkpoint=checkpoint)
+        else:
+            chunks = build_semantic_structure(
+                pages,
+                document_id,
+                document_language=document_language,
+                on_stage=on_stage,
+                is_cancelled=is_cancelled,
+            )
         timings["chunking"] = time.perf_counter() - t0
         parents = chunks["parents"]
         children = chunks["children"]
@@ -175,7 +181,7 @@ def run_pipeline(
 
         # --- Stage 3a: Overlap invariant spot-check ---------------------------
         t0 = time.perf_counter()
-        warnings = verify_chunk_invariants(chunks)
+        warnings = [] if chunks.get("hierarchy_version") == 3 else verify_chunk_invariants(chunks)
         timings["overlap_check"] = time.perf_counter() - t0
         if warnings:
             logger.warning(
@@ -202,6 +208,9 @@ def run_pipeline(
         t0 = time.perf_counter()
         chunk_dump_path = save_chunk_dump(document_id, chunk_report_path) if chunk_report_path else ""
         timings["chunk_dump"] = time.perf_counter() - t0
+
+        if chunks.get("hierarchy_version") == 3:
+            build_structure_payload(document_id, chunks)
 
         save_processed_document(
             content_sha256,
@@ -267,6 +276,13 @@ def run_pipeline(
         "total_time": round(total, 3),
     }
 
+    if chunks.get("hierarchy_version") == 3:
+        trace = chunks.get("v3_timing") or {}
+        summary["offline_engine"] = "v3"
+        summary["v3_timing"] = {
+            key: trace[key] for key in ("stages", "peak_concurrency", "peak_in_flight_dispatches")
+            if key in trace
+        }
     logger.info("=" * 70)
     logger.info("PIPELINE SUMMARY | document_id=%s", document_id)
     logger.info("Upload ............ %-8s", "n/a")

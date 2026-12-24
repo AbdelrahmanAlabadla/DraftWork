@@ -331,10 +331,19 @@ def _regenerate_plan_slot(
         )
         candidates = list(bundle.get(qtype) or [])
     elif qtype == "fill_in_the_blank":
+        from app.online.word_bank import catalog_terms, select_bank
+        existing = questions[qtype]
+        previous = existing.get("_fitb_selection")
+        reserve = previous["reserve"] if previous else catalog_terms(state.get("assessment_catalog") or {})
+        answers = [
+            generation_plan.get("fitb_answer") if item is current else (item.get("answers") or [""])[0]
+            for item in existing["items"]
+        ]
+        selection = select_bank(answers, reserve, previous)
         section, warnings = _generate_fitb_type(
             1, [generation_plan], context, difficulty, model_number,
             within_model, [], language=language,
-            global_plan_by_slot=plan_by_slot,
+            global_plan_by_slot=plan_by_slot, selection=selection,
         )
         candidates = list((section or {}).get("items") or [])
     else:
@@ -351,12 +360,20 @@ def _regenerate_plan_slot(
         replacement["post_generation_rewrite"] = True
     replacement["question_id"] = question_id
     replacement["slot_id"] = sid
-    current.clear()
-    current.update(replacement)
     if qtype == "fill_in_the_blank":
-        section = questions.get(qtype)
-        if not isinstance(section, dict) or not _rebuild_fitb_word_bank(section):
+        candidate = deepcopy(existing)
+        candidate["items"] = [replacement if item is current else deepcopy(item)
+                              for item in existing["items"]]
+        candidate["_fitb_selection"] = selection
+        if not selection or not _rebuild_fitb_word_bank(candidate):
             return False, [*warnings, f"repair: FITB bank rebuild failed for slot {sid}"]
+        for existing_item, updated_item in zip(existing["items"], candidate["items"], strict=True):
+            existing_item.clear()
+            existing_item.update(updated_item)
+        existing.update(word_bank=candidate["word_bank"], _fitb_selection=candidate["_fitb_selection"])
+    else:
+        current.clear()
+        current.update(replacement)
     return True, warnings
 
 

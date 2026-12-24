@@ -718,14 +718,7 @@ FILL_IN_THE_BLANK_ITEMS_RULES = (
     "not describe a related term, and no other answer or distractor in the complete request may also "
     "complete the blank defensibly. The fixed answer must be the most specific term uniquely described "
     "by the clue, not merely a broad category that contains the answer.\n"
-    "- Test category level, not only exact wording. If the fixed answer is a broad class, do not use "
-    "one of its members, subtypes, examples, components, or hyponyms as a distractor: a lever or an "
-    "inclined plane still completes a clue that describes 'machines that make work easier'. Choose a "
-    "distractor that is wrong at the same category level, or do not use that clue.\n"
-    "- Return two plausible same-topic distractor candidates per item. Before returning, substitute "
-    "every fixed answer and every candidate distractor into every blank. Discard any candidate that "
-    "works anywhere except as its intended answer. Also discard a candidate that is a broader, "
-    "narrower, or member-of category of any fixed answer.\n"
+    "- Substitute every displayed Word Bank entry into the blank. Refine the clue if another entry fits.\n"
     "- Use only fitb_answer, clue_basis, and assigned evidence. task-level concept, target, "
     "idea_to_test, or task_operation must not be used as a second clue or to widen the answer.\n"
     "- Compare meanings, not spelling. Article-only variants, definite/indefinite forms, singular/plural "
@@ -733,33 +726,15 @@ FILL_IN_THE_BLANK_ITEMS_RULES = (
     "more-specific or more-general versions of one concept are duplicates. Preserve display text; "
     "normalization is only for comparison.\n"
     "- Questions are self-contained and use only assigned evidence. Return only the requested stem "
-    "and distractor fields; code owns the fixed answers and shared Word Bank.\n"
+    "field; code owns the fixed answers and shared Word Bank.\n"
 )
 
 FILL_IN_THE_BLANK_ITEMS_SCHEMA = (
-    '{\n'
-    '  "items": [\n'
-    '    {\n'
-    '      "slot_id": "m1_fill_in_the_blank_1",\n'
-    '      "stem": "sentence with ________ for a blank",\n'
-    '      "distractor_1": "related wrong term 1",\n'
-    '      "distractor_2": "related wrong term 2"\n'
-    '    }\n'
-    '  ]\n'
-    '}'
+    '{"items":[{"slot_id":"m1_fill_in_the_blank_1","stem":"sentence with ________ for a blank"}]}'
 )
-
 FILL_IN_THE_BLANK_ITEMS_EXAMPLE = (
-    '{\n'
-    '  "items": [\n'
-    '    {\n'
-    '      "slot_id": "m1_fill_in_the_blank_1",\n'
-    '      "stem": "The measure of the surface enclosed by a boundary is called ________.",\n'
-    '      "distractor_1": "perimeter",\n'
-    '      "distractor_2": "volume"\n'
-    '    }\n'
-    '  ]\n'
-    '}'
+    '{"items":[{"slot_id":"m1_fill_in_the_blank_1",'
+    '"stem":"The measure of the surface enclosed by a boundary is called ________."}]}'
 )
 
 # --- Exam planning prompts --------------------------------------------------
@@ -1519,6 +1494,7 @@ def build_fitb_items_prompt(
     model_number: int = 1,
     planned_items: list[dict[str, Any]] | None = None,
     language: str = "en",
+    word_bank: list[str] | None = None,
 ) -> tuple[str, str]:
     """Stage 2: write each blank around its already-approved answer."""
     rules = FILL_IN_THE_BLANK_ITEMS_RULES.format(count=count)
@@ -1538,11 +1514,8 @@ def build_fitb_items_prompt(
 
         f"## Fixed answer for each slot\n{assigned_line}\n\n"
         "- Create the blank sentence around the fixed answer.\n"
-        "- Return only stem, distractor_1, and distractor_2 for each slot.\n"
-        "- Never return or replace the answer. Code will assemble the fixed answer and word bank.\n\n"
-        "- Distractor candidates must be wrong for all fixed answers listed above, because the "
-        "final section uses one shared pair for every blank.\n\n"
-
+        f"## Complete shared Word Bank\n{prompt_json(word_bank or [])}\n\n"
+        "- Return only slot_id and stem. Do not return answers or distractors.\n\n"
         f"## Item Rules\n{rules}\n\n"
 
         f"## Required JSON Format (use exactly these field names)\n"

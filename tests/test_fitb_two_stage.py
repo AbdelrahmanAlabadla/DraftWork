@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from app.online import exam_builder as eb
+from app.online.word_bank import catalog_terms, select_bank, synchronize_section
 
 
 class FakeLLM:
@@ -40,13 +41,11 @@ def _plans(answers):
     ]
 
 
-def _generated(stems, distractors):
+def _generated(stems):
     return {"items": [
         {
             "slot_id": f"m1_fill_in_the_blank_{index}",
             "stem": stem,
-            "distractor_1": distractors[index - 1][0],
-            "distractor_2": distractors[index - 1][1],
         }
         for index, stem in enumerate(stems, start=1)
     ]}
@@ -63,21 +62,22 @@ def test_autofit_trims_oversized_bank():
     assert set(bank[4:]) == {"d3", "junk"}
 
 
-def test_generator_returns_only_stem_and_distractors_and_code_assembles_answers(fake_llm):
+def test_generator_returns_only_stem_and_python_assembles_bank(fake_llm):
     answers = ["processor", "memory"]
-    distractors = [["controller", "register"], ["cache", "storage"]]
     llm = fake_llm([_generated([
         "The component that executes instructions is the ________.",
         "Temporary working data is held in ________.",
-    ], distractors)])
+    ])])
 
     section, warnings = eb._generate_fitb_type(
-        2, _plans(answers), "hardware evidence", "easy", 1, [], []
+        2, _plans(answers), "hardware evidence", "easy", 1, [], [],
+        selection=select_bank(answers, ["controller", "register"])
     )
 
     assert warnings == []
     assert len(llm.calls) == 1
-    assert "Never return or replace the answer" in llm.calls[0]
+    assert "Complete shared Word Bank" in llm.calls[0]
+    assert "distractor_1" not in llm.calls[0]
     assert [item["answers"] for item in section["items"]] == [["processor"], ["memory"]]
     assert [item["fitb_entry_id"] for item in section["items"]] == ["fitb_1", "fitb_2"]
     assert len(section["word_bank"]) == 4
@@ -97,24 +97,22 @@ def test_one_bad_fitb_slot_does_not_discard_four_valid_slots(fake_llm):
     ]
     first = _generated(
         [*valid_stems, "Broken numeric clue 123 ________."],
-        [["zeta", "eta"] for _ in range(5)],
     )
     bad_retry = {"items": [{
         "slot_id": "m1_fill_in_the_blank_5",
         "stem": "Still broken 456 ________.",
-        "distractor_1": "zeta",
-        "distractor_2": "eta",
     }]}
     fake_llm([first, bad_retry, bad_retry])
 
     section, warnings = eb._generate_fitb_type(
-        5, plans, "grounded evidence", "easy", 1, [], []
+        5, plans, "grounded evidence", "easy", 1, [], [],
+        selection=select_bank([plan["fitb_answer"] for plan in plans], ["zeta", "eta"])
     )
 
     assert [item["slot_id"] for item in section["items"]] == [
         f"m1_fill_in_the_blank_{index}" for index in range(1, 5)
     ]
-    assert len(section["word_bank"]) == 6
+    assert len(section["word_bank"]) == 7
     assert any("4/5 generated" in warning for warning in warnings)
 
 
@@ -132,34 +130,35 @@ def test_shared_word_bank_is_always_n_plus_two(count):
     assert all(item["distractors"] == ["theta", "lambda"] for item in items)
 
 
-def test_retry_keeps_authoritative_answer_and_retries_only_stem_and_distractors(fake_llm):
+def test_retry_keeps_authoritative_answer_and_identical_bank(fake_llm):
     llm = fake_llm([
-        _generated(["The processor is 123 ________."], [["controller", "register"]]),
-        _generated(["The component that executes instructions is the ________."],
-                   [["controller", "register"]]),
+        _generated(["The processor is 123 ________."]),
+        _generated(["The component that executes instructions is the ________."]),
     ])
-
+    selection = select_bank(["processor"], ["controller", "register"])
     section, warnings = eb._generate_fitb_type(
-        1, _plans(["processor"]), "hardware evidence", "easy", 1, [], []
+        1, _plans(["processor"]), "hardware evidence", "easy", 1, [], [], selection=selection,
     )
-
     assert len(llm.calls) == 2
+    assert all(all(term in call for term in selection["bank"]) for call in llm.calls)
     assert section["items"][0]["answers"] == ["processor"]
+    assert section["_fitb_selection"] == selection
     assert any("invalid_structure" in warning for warning in warnings)
 
 
-def test_alias_or_duplicate_distractors_are_rejected_then_retried(fake_llm):
-    llm = fake_llm([
-        _generated(["The component is the ________."], [["Processor", "controller"]]),
-        _generated(["The component is the ________."], [["controller", "register"]]),
-    ])
-
-    section, warnings = eb._generate_fitb_type(
-        1, _plans(["processor"]), "hardware evidence", "easy", 1, [], []
-    )
-
-    assert section["items"][0]["distractors"] == ["controller", "register"]
-    assert any("invalid distractors" in warning for warning in warnings)
+def test_alias_inventory_shortage_and_replacement_collision():
+    reserve = catalog_terms({"fitb_bank": [
+        {"answer": "The Processor", "alias_of_fitb_entry_id": "processor"},
+        {"answer": "controller"}, {"answer": "Controller"}, {"answer": "register"},
+    ]})
+    assert set(reserve) == {"controller", "register"}
+    assert select_bank(["processor", "register"], reserve) is None
+    selection = select_bank(["processor"], ["controller", "register", "memory"])
+    section = {"items": [{"answers": ["controller"]}], "_fitb_selection": selection}
+    assert synchronize_section(section)
+    assert set(section["word_bank"]) == {"controller", "register", "memory"}
+    assert synchronize_section(section)
+    assert set(section["items"][0]["distractors"]) == {"register", "memory"}
 
 
 def test_invalid_catalog_answer_never_reaches_generator(fake_llm):
@@ -169,7 +168,7 @@ def test_invalid_catalog_answer_never_reaches_generator(fake_llm):
     )
     assert section is None
     assert llm.calls == []
-    assert any("invalid or duplicate answers" in warning for warning in warnings)
+    assert any("insufficient eligible catalog terms" in warning for warning in warnings)
 
 
 def test_repaired_distractor_rebuilds_shared_word_bank_without_stale_terms():
@@ -189,3 +188,23 @@ def test_repaired_distractor_rebuilds_shared_word_bank_without_stale_terms():
     assert section["word_bank"] == ["الآلة البسيطة", "الشغل", "بكرة", "رافعة"]
     assert "آلة بسيطة" not in section["word_bank"]
     assert all(item["distractors"] == ["بكرة", "رافعة"] for item in section["items"])
+
+
+def test_python_owned_bank_round_trips_and_preserves_display_order():
+    import json
+    from app.llm.schemas import fitb_items_response_model, strict_json_schema
+    from app.online.validation.questions import _fitb_word_bank_valid
+
+    answers = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    section = {
+        "_fitb_selection": select_bank(answers, ["zeta", "eta"]),
+        "items": [{"answers": [answer], "question": "A distinct clue ________."} for answer in answers],
+    }
+    assert synchronize_section(section)
+    resumed = json.loads(json.dumps(section))
+    assert synchronize_section(resumed)
+    assert resumed == section
+    assert _fitb_word_bank_valid(resumed)
+    model = fitb_items_response_model(["slot"])
+    properties = strict_json_schema(model)["properties"]["items"]["items"]["properties"]
+    assert set(properties) == {"slot_id", "stem"}

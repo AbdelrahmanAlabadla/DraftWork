@@ -1368,6 +1368,22 @@ def repair_question_specialized(
         verdict, reconciled_conflicts = reconcile_repair_conflicts(
             qtype, verdict, entry[2],
         )
+    owned_bank = (
+        entry[1] if qtype == "fill_in_the_blank" and entry and isinstance(entry[1], dict)
+        and entry[1].get("_fitb_selection") else None
+    )
+    if owned_bank:
+        # A bank ambiguity is corrected by narrowing the stem against the
+        # displayed terms. Only assignment replacement may change the answer.
+        verdict = deepcopy(verdict)
+        verdict["required_fixes"] = _stable_issues(verdict)
+        for issue in verdict["required_fixes"]:
+            issue["dependent_fields_to_update"] = []
+            if any(_field_root(field) in {"answer", "answers", "options", "distractors", "word_bank"}
+                   for field in issue.get("fields_to_fix") or []):
+                issue["fields_to_fix"] = ["question"]
+                issue["validator"] = "answer_correctness"
+                issue["failure_code"] = "ambiguous_or_structural"
     route = build_repair_route(qtype, verdict, allow_evidence_narrowing=allow_evidence_narrowing)
     base_result = {
         "sent_ids": [], "repaired_ids": [], "failed_ids": [qid], "warnings": [],
@@ -1409,6 +1425,9 @@ def repair_question_specialized(
         separators=(",", ":"),
     ).encode("utf-8")).hexdigest()
     steps = list(route["steps"])
+    if owned_bank and any(set(step.fields) - {"question"} for step in steps):
+        base_result["warnings"].append("FITB answer and Word Bank are owned by the catalog assignment")
+        return base_result
     step_index = 0
     while step_index < len(steps):
         step = steps[step_index]
@@ -1480,6 +1499,12 @@ def repair_question_specialized(
             "unit_policy_instruction": unit_policy_instruction(unit_policy),
             "repeated_defect": deepcopy(repeated_defect or {}),
         }
+        if owned_bank:
+            payload["displayed_word_bank"] = list(owned_bank["word_bank"])
+            payload["word_bank_instruction"] = (
+                "Keep all bank terms and the assigned answer fixed. Revise the stem so only "
+                "the assigned answer fits among the displayed terms."
+            )
         if allow_evidence_narrowing and any(
             issue.get("validator") == "grounding" and issue.get("failure_code") == "insufficient_evidence"
             for issue in route["issues"]

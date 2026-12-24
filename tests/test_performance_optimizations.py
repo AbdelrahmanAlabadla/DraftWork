@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -59,19 +60,14 @@ def _parent_chunks(parent_count: int) -> list[dict]:
 
 
 @pytest.mark.parametrize("parent_count", [2, 4, 5, 20, 100])
-def test_catalog_batches_isolate_complete_parent_groups(parent_count):
+def test_catalog_batches_pack_at_most_three_chunks_in_source_order(parent_count):
     chunks = _parent_chunks(parent_count)
     batches = assessment_catalog._balanced_catalog_batches(chunks, 99)
-    assert len(batches) == parent_count
+    assert len(batches) == (len(chunks) + 2) // 3
     assert [row["child_id"] for batch in batches for row in batch] == [
         row["child_id"] for row in chunks
     ]
-    assert all(len(dict.fromkeys(row["parent_id"] for row in batch)) == 1 for batch in batches)
-    locations = {}
-    for batch_index, batch in enumerate(batches):
-        for row in batch:
-            locations.setdefault(row["parent_id"], set()).add(batch_index)
-    assert all(len(indices) == 1 for indices in locations.values())
+    assert all(1 <= len(batch) <= 3 for batch in batches)
 
 
 def test_catalog_batches_respect_partial_selection_and_skip_empty_parents():
@@ -80,7 +76,7 @@ def test_catalog_batches_respect_partial_selection_and_skip_empty_parents():
     selected = [row for row in all_chunks if row["child_id"] in selected_ids]
     batches = assessment_catalog._balanced_catalog_batches(selected)
     assert [[row["child_id"] for row in batch] for batch in batches] == [
-        ["p0-c0"], ["p1-c1"], ["p2-c0", "p2-c1", "p2-c2"]
+        ["p0-c0", "p1-c1"], ["p2-c0", "p2-c1", "p2-c2"]
     ]
     assert all(row["parent_id"] != "p3" for batch in batches for row in batch)
 
@@ -371,7 +367,7 @@ def test_catalog_cache_key_ignores_unrelated_module_bytes(monkeypatch):
     assert assessment_catalog.catalog_cache_key("doc", ["c1"]) == before
 
 
-def test_catalog_prompt_has_no_task_quota_and_batching_ignores_child_count():
+def test_catalog_prompt_has_no_task_quota_with_three_chunk_batch_cap():
     prompt = assessment_catalog._catalog_prompt(
         "source", "en", ["c1"], domain_type="stem", subject="mathematics"
     )
@@ -379,7 +375,7 @@ def test_catalog_prompt_has_no_task_quota_and_batching_ignores_child_count():
     assert "minimum, quota, or maximum" in prompt
     chunks = _parent_chunks(3)
     batches = assessment_catalog._balanced_catalog_batches(chunks, 99)
-    assert [len(batch) for batch in batches] == [1, 2, 3]
+    assert [len(batch) for batch in batches] == [3, 3]
 
 
 def test_catalog_finalizer_does_not_truncate_at_legacy_48_task_cap():
@@ -400,3 +396,17 @@ def test_catalog_finalizer_does_not_truncate_at_legacy_48_task_cap():
         key="k", processed_document_key="doc", selected_chunk_ids=["c1"], usage=None,
     )
     assert len(finalized["tasks"]) == 60
+
+
+def test_catalog_batches_split_before_input_budget_and_keep_whole_evidence(monkeypatch):
+    monkeypatch.setattr(assessment_catalog.config, "GENERATION_CONTEXT_TOKENS", 78000)
+    chunks = [
+        {"child_id": f"c{i}", "parent_id": f"p{i}", "child_order": i, "content": str(i) * 15000}
+        for i in range(3)
+    ]
+    batches = assessment_catalog._balanced_catalog_batches(chunks)
+    assert [len(batch) for batch in batches] == [1, 1, 1]
+    for batch, child in zip(batches, chunks, strict=True):
+        registry = json.loads(assessment_catalog._catalog_evidence_registry(batch, "batch"))
+        assert registry["allowed_child_chunks"][0]["text"] == child["content"]
+        assert registry["allowed_child_chunks"][0]["source_chunk_id"] == child["child_id"]

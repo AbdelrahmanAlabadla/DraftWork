@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 from pydantic import ValidationError
 
 from app.llm.deepseek import DeepSeekIncompleteError, DeepSeekTimeoutError, DeepSeekValidationError
@@ -116,14 +117,14 @@ def test_all_batches_complete_without_retry_and_preserve_arabic_variations(monke
     assert all(task["allowed_variations"][0]["target"] == "الزمن" for task in compiled["tasks"])
 
 
-def test_one_hundred_parents_can_fill_fifty_catalog_workers(monkeypatch, tmp_path):
-    state = _state(100)
+def test_three_chunk_batches_can_fill_fifty_catalog_workers(monkeypatch, tmp_path):
+    state = _state(150)
     state["retrieved_chunks"] = [
         {
             "child_id": f"c{index}", "parent_id": f"p{index}",
             "parent_title": f"section {index}", "content": f"source {index}",
         }
-        for index in range(100)
+        for index in range(150)
     ]
     active = 0
     peak = 0

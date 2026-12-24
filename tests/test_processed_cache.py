@@ -85,6 +85,7 @@ def test_processed_cache_serializes_numpy_embedding_scalars(monkeypatch, tmp_pat
 
 
 def test_pipeline_reuses_identical_pdf_content_across_document_ids(monkeypatch, tmp_path):
+    monkeypatch.setattr(pipeline.config, 'V3_OFFLINE_ENABLED', False)
     monkeypatch.setattr(processed_cache.config, "PROCESSED_DOCUMENT_CACHE_DIR", str(tmp_path / "cache"))
     pdf = tmp_path / "same.pdf"
     pdf.write_bytes(b"%PDF-1.4 identical content")
