@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from app import config
 from app.logging_conf import get_logger
 from app.online.assessment_catalog import (
+    build_replacement_inventory,
+    rank_fitb_replacement_inventory,
     catalog_exhaustion_replacement,
     compatible_task_inventory,
     fitb_answer_keys,
@@ -742,12 +744,22 @@ def _candidate_pool(
     limit = max(1, int(limit or len(catalog.get("tasks") or []) or 1))
     candidates: list[dict[str, Any]] = []
     seen = set(excluded)
+    prepared = None
+    fitb = None
+    if qtype == "fill_in_the_blank":
+        fitb = rank_fitb_replacement_inventory(catalog, plans, slot_id, active_slots)
+    else:
+        prepared = build_replacement_inventory(
+            catalog, plans, qtype, active_slots, exclude_variation_ids,
+            (difficulty, "mix") if difficulty in {"easy", "medium", "hard"} else (difficulty,),
+        )
     for _ in range(limit):
         candidate = catalog_exhaustion_replacement(
             catalog, plans, slot_id, qtype, difficulty,
             excluded_task_ids=seen, active_slot_ids=active_slots,
             prefer_task_id=prefer_task_id,
             exclude_variation_ids=exclude_variation_ids,
+            prepared_inventory=prepared, prepared_fitb=fitb,
         )
         if not candidate or not _identity(candidate) or _identity(candidate) in seen:
             break
@@ -763,6 +775,7 @@ def _candidate_pool(
                 excluded_task_ids=seen, active_slot_ids=active_slots,
                 prefer_task_id=prefer_task_id,
                 exclude_variation_ids=exclude_variation_ids,
+                prepared_inventory=prepared, prepared_fitb=fitb,
             )
             if not candidate or not _identity(candidate) or _identity(candidate) in seen:
                 break

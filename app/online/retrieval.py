@@ -7,7 +7,7 @@ from app.config import GENERATION_CONTEXT_TOKENS, PLANNER_CONTEXT_TOKENS
 from app.language import detect_language
 from app.logging_conf import get_logger
 from app.offline.chunk_store import ChunkStore
-from app.offline.processed_cache import load_processed_document_by_key, materialize_for_document
+from app.offline.processed_cache import load_processed_document_by_key, materialize_for_document, processed_document_key as content_cache_key
 from app.online.graph import ExamState
 
 logger = get_logger("RETRIEVAL")
@@ -93,6 +93,12 @@ def retrieve_selected(
     missing_ids = [value for value in selected_child_ids if value not in returned_ids]
     if missing_ids and processed_document_key:
         cached = load_processed_document_by_key(processed_document_key)
+        if cached is None:
+            # Rollback changes the active algorithm, not the document's pinned cache key.
+            previous = load_processed_document_by_key(processed_document_key, require_current_versions=False)
+            if previous and previous.get("file_sha256") and previous.get("processing_versions"):
+                if content_cache_key(previous["file_sha256"], versions=previous["processing_versions"]) == processed_document_key:
+                    cached = previous
         if cached:
             cached_structure = cached["structure"]
             cached_document_ids = {

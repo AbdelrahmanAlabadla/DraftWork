@@ -10,15 +10,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY requirements.txt ./
-RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir -r requirements.txt
-
 # Chromium requires libatomic.so.1 during Playwright's browser installation.
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
     && printf 'Acquire::Retries "2";\nAcquire::https::Timeout "20";\n' > /etc/apt/apt.conf.d/99draftwork-downloads \
     && apt-get update \
     && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt ./
+# Pillow temporarily builds from the pinned upstream security fix.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libfreetype6 libjpeg62-turbo zlib1g gcc libc6-dev libfreetype-dev libjpeg62-turbo-dev zlib1g-dev \
+    && python -m pip install --no-cache-dir --upgrade pip \
+    && python -m pip install --no-cache-dir -r requirements.txt \
+    && apt-get purge -y --auto-remove gcc libc6-dev libfreetype-dev libjpeg62-turbo-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Install the version-matched headless Chromium runtime and its Linux font /

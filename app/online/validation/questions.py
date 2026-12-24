@@ -384,6 +384,9 @@ def _rebuild_fitb_word_bank(
     section: Dict[str, Any], preferred_question_ids: set[str] | None = None
 ) -> bool:
     """Rebuild the bank from active answers and exactly two shared distractors."""
+    if section.get("_fitb_selection"):
+        from app.online.word_bank import synchronize_section
+        return synchronize_section(section)
     answers: list[str] = []
     answer_keys: set[str] = set()
     for item in section.get("items") or []:

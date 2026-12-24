@@ -229,11 +229,12 @@ EMBEDDING_CONCURRENCY: int = min(20, max(
 # output contract changed.  The embedding fingerprint also contains the model
 # name and vector dimension, so changing either invalidates processed artifacts.
 PARSER_PIPELINE_VERSION: str = _env("PARSER_PIPELINE_VERSION", "llamaparse-v2-canonical-items") or "llamaparse-v2-canonical-items"
+V3_OFFLINE_ENABLED: bool = _env_bool("V3_OFFLINE_ENABLED", True)
 CHUNKER_PIPELINE_VERSION: str = _env("CHUNKER_PIPELINE_VERSION", "semantic-v7-source-formatting") or "semantic-v7-source-formatting"
 EMBEDDING_PIPELINE_VERSION: str = _env("EMBEDDING_PIPELINE_VERSION", "dense-sparse-v1") or "dense-sparse-v1"
 GENERATION_PIPELINE_VERSION: str = _env(
-    "GENERATION_PIPELINE_VERSION", "slot-generation-v2"
-) or "slot-generation-v2"
+    "GENERATION_PIPELINE_VERSION", "slot-generation-typed-v3"
+) or "slot-generation-typed-v3"
 VALIDATION_PIPELINE_VERSION: str = _env(
     "VALIDATION_PIPELINE_VERSION", "selective-validation-v2"
 ) or "selective-validation-v2"

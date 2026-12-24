@@ -5,7 +5,7 @@ from dataclasses import replace
 from app.online import graph, multi_validator as validator, post_generation_adjustment as adjustment
 from app.online import multi_repair
 from app.online.difficulty_policy import POLICY
-from app.online.question_adjustment_batches import StableAdjustmentBatch
+from app.online.question_adjustment_batches import BATCH_MODELS
 
 
 def make_state(count=1):
@@ -24,17 +24,16 @@ def test_checkpoint_adjusts_once_and_retries_failed_rows(monkeypatch):
     calls = []
 
     def provider(client, prompt, *, response_model, system_prompt, max_tokens, **kwargs):
-        assert response_model is StableAdjustmentBatch
+        assert response_model is BATCH_MODELS["true_false"]
         assert max_tokens == 8000 and "educational level: Secondary." in system_prompt
         items = json.loads(prompt)["items"]
         calls.append([item["question_id"] for item in items])
         return {"items": [
             {"question_id": item["question_id"], "question_type": "true_false",
              "status": "revised", "reason": None, "revised": {
-                 "question": f"Revised {item['question_id']}", "options": None,
-                 "correct_answer": "false" if item["question_id"] == "q1" and len(items) > 1 else False,
-                 "solution_steps": None, "key_points": None, "method": None, "important_givens": None,
-                 "units": None, "verification_method": None,
+                 "statement": f"Revised {item['question_id']}",
+                 "answer": "false" if item["question_id"] == "q1" and len(items) > 1 else False,
+                 "solution_certificate": None,
              }} for item in items
         ]}
 
@@ -244,3 +243,150 @@ def test_calibrated_leakage_repair_keeps_stem_and_key(monkeypatch):
     repaired = exam["questions"]["mcq"][0]
     assert repaired["options"] == options and repaired["correct_answer"] == "C"
     assert repaired["question"] == question["question"]
+
+
+def test_eight_typed_schemas_and_original_order(monkeypatch):
+    from threading import Event
+    from app.llm.schemas import strict_json_schema
+
+    sections = {
+        "definition": {"term": "Supply", "reference_answer": "Amounts offered for sale."},
+        "mcq": {"question": "Which option is correct?", "options": dict(zip("ABCD", ["One", "Two", "Three", "Four"])),
+                "correct_answer": "A"},
+        "true_false": {"statement": "A claim.", "answer": True},
+        "fill_in_the_blank": {"question": "A term is ________.", "answers": ["supply"],
+                              "distractors": ["price", "demand"]},
+        "why": {"question": "Why does the result follow?", "reference_answer": "Because of the premise."},
+        "equation": {"equation": "Solve x + 1 = 3.", "solution_steps": ["Subtract one."], "final_answer": "2"},
+        "word_problem": {"question": "How many items remain?", "solution_steps": ["Subtract one."], "final_answer": "2"},
+        "essay": {"question": "Explain the evidence.", "reference_answer": "A written argument.", "key_points": ["Evidence"]},
+    }
+    exam_models, plans = [], []
+    for mn in (2, 1):
+        items, assignments = {}, {}
+        for qtype, shape in sections.items():
+            count = 5 if mn == 2 and qtype == "definition" else 1
+            slots = [f"m{mn}_{qtype}_{i}" for i in range(count)]
+            questions = [{**shape, "question_id": f"q_{slot}", "slot_id": slot,
+                          "provenance": "preserve me"} for slot in slots]
+            items[qtype] = {"word_bank": ["price", "supply", "demand"], "items": questions} if (
+                qtype == "fill_in_the_blank") else questions
+            assignments[qtype] = [{"slot_id": slot, "source_chunk_id": "source"} for slot in slots]
+        exam_models.append({"model_number": mn, "questions": items})
+        plans.append({"model_number": mn, "items": assignments})
+
+    later_batch_finished = Event()
+    seen = []
+
+    def provider(client, prompt, *, response_model, **kwargs):
+        batch = json.loads(prompt)["items"]
+        qtype = batch[0]["question_type"]
+        seen.append((qtype, len(batch)))
+        assert all(item["question_type"] == qtype for item in batch)
+        assert 1 <= len(batch) <= 4
+        assert response_model is BATCH_MODELS[qtype]
+        assert strict_json_schema(response_model)["additionalProperties"] is False
+        if qtype == "definition" and batch[0]["question_id"] == "q_m2_definition_0":
+            assert later_batch_finished.wait(2)
+        if qtype == "mcq":
+            later_batch_finished.set()
+        rows = []
+        for item in reversed(batch):
+            revised = dict(sections[qtype])
+            if qtype == "fill_in_the_blank":
+                revised = {"stem": "The name of the concept is ________."}
+            else:
+                field = next(iter(revised))
+                revised[field] += " Revised."
+                revised["solution_certificate"] = ({
+                    "method": "Subtraction", "important_givens": ["Three and one"],
+                    "calculation_steps": ["Subtract one."], "final_answer": "2",
+                    "units": "", "matching_correct_option": None,
+                    "verification_method": "Substitute the answer.",
+                } if item["certificate_required"] else None)
+            rows.append({"question_id": item["question_id"], "question_type": qtype,
+                         "status": "revised", "reason": None, "revised": revised})
+        return {"items": rows}
+
+    monkeypatch.setattr(adjustment, "request_structured", provider)
+    monkeypatch.setattr(adjustment, "create_difficulty_adjustment_client", lambda **kwargs: object())
+    result = adjustment.adjust_generated_exams({
+        **make_state(), "generated_exams": exam_models, "plans": plans,
+    })
+    updated = result["generated_exams"]
+    assert set(qtype for qtype, _ in seen) == set(sections)
+    assert sorted(size for qtype, size in seen if qtype == "definition") == [2, 4]
+    assert [exam["model_number"] for exam in updated] == [2, 1]
+    for before, after in zip(exam_models, updated, strict=True):
+        assert list(before["questions"]) == list(after["questions"])
+        for qtype, old in before["questions"].items():
+            new = after["questions"][qtype]
+            if qtype == "fill_in_the_blank":
+                assert new["word_bank"] == old["word_bank"]
+                assert new["items"][0]["answers"] == old["items"][0]["answers"]
+                old, new = old["items"], new["items"]
+            assert [q["question_id"] for q in old] == [q["question_id"] for q in new]
+            assert all(q["provenance"] == "preserve me" for q in new)
+    assert all(r["status"] == "rewritten" for r in result["difficulty_adaptation_records"].values())
+
+
+def test_duplicate_missing_and_foreign_rows_do_not_replace_original(monkeypatch):
+    state = make_state(3)
+
+    def provider(client, prompt, **kwargs):
+        items = json.loads(prompt)["items"]
+        row = {"question_id": "q0", "question_type": "true_false", "status": "revised", "reason": None,
+               "revised": {"statement": "New statement", "answer": False, "solution_certificate": None}}
+        if len(items) == 3:
+            return {"items": [row, row, {**row, "question_id": "q1"}, {**row, "question_id": "foreign"}]}
+        return {"items": []}
+
+    monkeypatch.setattr(adjustment, "request_structured", provider)
+    monkeypatch.setattr(adjustment, "create_difficulty_adjustment_client", lambda **kwargs: object())
+    result = adjustment.adjust_generated_exams(state)
+    original = state["generated_exams"][0]["questions"]["true_false"]
+    updated = result["generated_exams"][0]["questions"]["true_false"]
+    assert updated[0] == original[0] and updated[2] == original[2]
+    assert updated[1]["statement"] == "New statement"
+    assert result["performance_telemetry"][0]["unexpected_id_count"] == 1
+    assert result["performance_telemetry"][1]["question_ids"] == ["q0", "q2"]
+
+
+def test_adjustment_admission_is_shared_between_simultaneous_exams(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import BoundedSemaphore, Event, Lock
+    from app.online import question_adjustment_batches as batches
+
+    assert batches.MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS <= 50
+    monkeypatch.setattr(batches, "_ADMISSION", BoundedSemaphore(2))
+    lock = Lock()
+    two_active = Event()
+    active = peak = 0
+
+    def provider(client, prompt, **kwargs):
+        nonlocal active, peak
+        items = json.loads(prompt)["items"]
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                two_active.set()
+        assert two_active.wait(2)
+        with lock:
+            active -= 1
+        return {"items": [
+            {"question_id": item["question_id"], "question_type": "true_false",
+             "status": "unchanged", "reason": None, "revised": None}
+            for item in items
+        ]}
+
+    monkeypatch.setattr(adjustment, "request_structured", provider)
+    monkeypatch.setattr(adjustment, "create_difficulty_adjustment_client", lambda **kwargs: object())
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        a = executor.submit(adjustment.adjust_generated_exams, make_state(9))
+        b = executor.submit(adjustment.adjust_generated_exams, make_state(9))
+        results = [a.result(), b.result()]
+    assert peak == 2
+    assert all(len(result["performance_telemetry"]) == 3 for result in results)
+    assert all(record["status"] == "unchanged" for result in results
+               for record in result["difficulty_adaptation_records"].values())

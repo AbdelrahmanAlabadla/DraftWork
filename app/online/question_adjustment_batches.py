@@ -1,76 +1,57 @@
 """Structured, request-local post-generation adjustment."""
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from time import perf_counter
 from typing import Literal
+import re
+
+from app.online.assessment_catalog import is_pure_text_fitb_value
+from threading import BoundedSemaphore
 import json
 
-from pydantic import SkipValidation, StrictBool, ValidationError, create_model
+from pydantic import SkipValidation, ValidationError, create_model
 
 from app.config import MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS
-from app.llm.schemas import MCQOptions, SolutionCertificate, StrictOutputModel, _generation_item_model
+from app.llm.schemas import SolutionCertificate, StrictOutputModel, _GENERATION_ITEMS
 from app.logging_conf import llm_attribution
 from app.online.multi_validator import _answer_fields, _prompt_fields
 
-BATCH_SIZE = 3
+BATCH_SIZE = 4
 MAX_OUTPUT_TOKENS = 8000
 LEVELS = ("easy", "medium", "hard")
-class RevisedContent(StrictOutputModel):
-    question: str | None
-    options: MCQOptions | None
-    correct_answer: str | None
-    solution_steps: list[str] | None
-    key_points: list[str] | None
-    method: str | None
-    important_givens: list[str] | None
-    units: str | None
-    verification_method: str | None
+_ADMISSION = BoundedSemaphore(MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS)
 
 
 class AdjustmentRow(StrictOutputModel):
     question_id: str
     status: Literal["revised", "unchanged", "source_limited"]
-    revised: RevisedContent | None
     reason: str | None
 
 
-class BooleanContent(RevisedContent):
-    correct_answer: StrictBool
+def _content_model(qtype, base):
+    omitted = {"slot_id", "selected_variation_id"}
+    fields = {
+        name: (field.rebuild_annotation(), ...)
+        for name, field in base.model_fields.items() if name not in omitted
+    }
+    return create_model(f"{base.__name__}Revision", __base__=StrictOutputModel, **fields)
 
 
-class ChoiceContent(RevisedContent):
-    correct_answer: Literal["A", "B", "C", "D"]
-
-
-class BlankContent(RevisedContent):
-    correct_answer: None
-
-
-def content_model(qtype):
-    return {
-        "true_false": BooleanContent, "mcq": ChoiceContent,
-        "fill_in_the_blank": BlankContent,
-    }.get(qtype, RevisedContent)
-
-
-QUESTION_TYPES = ("mcq", "true_false", "fill_in_the_blank", "definition", "why",
-                  "equation", "word_problem", "essay")
+CONTENT_MODELS = {qtype: _content_model(qtype, base) for qtype, base in _GENERATION_ITEMS.items()}
 TYPED_ROWS = {
     qtype: create_model(
-        f"{qtype.title()}AdjustmentRow", __base__=AdjustmentRow,
-        question_type=(Literal[qtype], ...),
-        revised=(content_model(qtype) | None, ...),
+        f"{content.__name__}Row", __base__=AdjustmentRow,
+        question_type=(Literal[qtype], ...), revised=(content | None, ...),
     )
-    for qtype in QUESTION_TYPES
+    for qtype, content in CONTENT_MODELS.items()
 }
-ROW_VARIANTS = TYPED_ROWS[QUESTION_TYPES[0]]
-for question_type in QUESTION_TYPES[1:]:
-    ROW_VARIANTS = ROW_VARIANTS | TYPED_ROWS[question_type]
-
-
-class StableAdjustmentBatch(StrictOutputModel):
-    items: list[SkipValidation[ROW_VARIANTS]]
+BATCH_MODELS = {
+    qtype: create_model(
+        f"{row.__name__}Batch", __base__=StrictOutputModel,
+        items=(list[SkipValidation[row]], ...),
+    )
+    for qtype, row in TYPED_ROWS.items()
+}
 
 
 def compact_question(qtype, question):
@@ -88,7 +69,9 @@ def apply_row(job, raw):
     row = model.model_validate({**raw, "revised": None})
     if row.question_id != job["question"]["question_id"]:
         raise ValueError("Unexpected question_id")
-    raw_content = raw.get("revised")
+    if "revised" not in raw:
+        raise ValueError("Missing revised field")
+    raw_content = raw["revised"]
     question = job["question"]
     if row.status != "revised":
         if raw_content is not None or (row.status == "source_limited" and not (row.reason or "").strip()):
@@ -96,46 +79,36 @@ def apply_row(job, raw):
         return question, {"status": row.status, "reason": row.reason}
     if raw_content is None:
         raise ValueError("Missing revised content")
-    content = content_model(qtype).model_validate(raw_content)
-    stem = _prompt_fields(qtype)[0]
-    values = {stem: content.question}
-    if qtype == "mcq":
-        values.update(options=content.options, correct_answer=content.correct_answer)
-    elif qtype == "true_false":
-        values["answer"] = content.correct_answer
-    elif qtype in {"equation", "word_problem"}:
-        values.update(final_answer=content.correct_answer, solution_steps=content.solution_steps)
-    elif qtype != "fill_in_the_blank":
-        values["reference_answer"] = content.correct_answer
-        if qtype == "essay":
-            values["key_points"] = content.key_points
-
+    values = CONTENT_MODELS[qtype].model_validate(raw_content).model_dump()
     if qtype == "fill_in_the_blank":
-        if not (content.question or "").strip():
-            raise ValueError("Missing blank stem")
-    else:
-        slot = question["slot_id"]
-        validated = _generation_item_model(qtype, [slot]).model_validate({"slot_id": slot, **values})
-        values = validated.model_dump(exclude={"slot_id", "selected_variation_id", "solution_certificate"})
+        values["question"] = values.pop("stem")
+        if (values["question"].count("________") != 1
+                or not is_pure_text_fitb_value(values["question"], allow_blank=True)):
+            raise ValueError("FITB requires pure text with exactly one blank marker")
+    if qtype == "definition":
+        term, answer = values["term"], values["reference_answer"]
+        key = answer.strip().rstrip(".)")
+        if (not term.strip() or not key or (len(key) == 1 and key.isalpha())
+                or re.search(r"\b(?:which (?:of|option|statement)|select|choose)\b|"
+                             r"\u0627\u062e\u062a\u0631|\u0623\u064a \u0645\u0645\u0627 \u064a\u0644\u064a",
+                             term, re.IGNORECASE)):
+            raise ValueError("Definition requires a written definition, not selection wording or a letter key")
+    certificate = values.get("solution_certificate")
+    if job["certificate_required"] and not certificate:
+        raise ValueError("Missing required solution certificate")
+    if certificate and not job["certificate_required"]:
+        raise ValueError("Unexpected solution certificate")
+    if certificate:
+        key = values.get("correct_answer")
+        final = (values["options"][key] if qtype == "mcq" else
+                 str(values["answer"]).lower() if qtype == "true_false" else
+                 values.get("final_answer") or values.get("reference_answer"))
+        values["solution_certificate"] = SolutionCertificate.model_validate({
+            **certificate, "final_answer": final, "matching_correct_option": key,
+        }).model_dump()
     if not any(question.get(k) != v for k, v in values.items()):
         raise ValueError("Revised content is unchanged")
-
     revised = {**question, **values}
-    if job["certificate_required"]:
-        key = revised.get("correct_answer")
-        final = (
-            revised["options"][key] if qtype == "mcq" else
-            str(revised["answer"]).lower() if qtype == "true_false" else
-            revised.get("final_answer") or revised.get("reference_answer")
-        )
-        revised["solution_certificate"] = SolutionCertificate(
-            method=content.method, important_givens=content.important_givens,
-            calculation_steps=content.solution_steps, final_answer=final,
-            units=content.units or "", matching_correct_option=key,
-            verification_method=content.verification_method,
-        ).model_dump()
-    elif "solution_certificate" in revised:
-        revised["solution_certificate"] = None
 
     for key in ("difficulty_observation", "actual_difficulty"):
         revised.pop(key, None)
@@ -143,26 +116,26 @@ def apply_row(job, raw):
 
 
 def _call(batch, phase, call, make_client, domain, system_prompt):
-    sources = {}
-    for job in batch:
-        for key, value in job["evidence"].items():
-            if key in sources and sources[key] != value:
-                raise ValueError("Conflicting evidence for a shared chunk ID")
-            sources[key] = value
-    payload = {"items": [job["payload"] for job in batch], "sources": sources}
     ids = [job["question"]["question_id"] for job in batch]
     slots = [job["question"]["slot_id"] for job in batch]
     client = None
     started = perf_counter()
     error = None
     try:
+        sources = {}
+        for job in batch:
+            for key, value in job["evidence"].items():
+                if key in sources and sources[key] != value:
+                    raise ValueError("Conflicting evidence for a shared chunk ID")
+                sources[key] = value
+        payload = {"items": [job["payload"] for job in batch], "sources": sources}
         client = make_client(domain=domain)
-        with llm_attribution(stage="difficulty_adjustment", slot_ids=slots, question_ids=ids):
+        with _ADMISSION, llm_attribution(stage="difficulty_adjustment", slot_ids=slots, question_ids=ids):
             raw = call(
-                client, json.dumps(payload, ensure_ascii=False), response_model=StableAdjustmentBatch,
+                client, json.dumps(payload, ensure_ascii=False), response_model=BATCH_MODELS[batch[0]["qtype"]],
                 schema_name="post_generation_adjustment", agent="difficulty_adjuster",
                 operation="adjust_generated_question", item_count=len(batch),
-                system_prompt=system_prompt, temperature=0.1, max_tokens=MAX_OUTPUT_TOKENS,
+                system_prompt=system_prompt[batch[0]["qtype"]], temperature=0.1, max_tokens=MAX_OUTPUT_TOKENS,
             )
         rows = raw.get("items") or [] if isinstance(raw, dict) else []
     except Exception as exc:
@@ -194,7 +167,7 @@ def _call(batch, phase, call, make_client, domain, system_prompt):
         for key in metric_keys
     }
     return results, {
-        "phase": phase, "slot_ids": slots, "question_ids": ids,
+        "phase": phase, "question_type": batch[0]["qtype"], "slot_ids": slots, "question_ids": ids,
         "outcomes": {slot: result[1]["status"] for slot, result in results.items()},
         "unexpected_id_count": sum(count for qid, count in counts.items() if qid not in ids),
         "seconds": perf_counter() - started, "structured_attempts": len(attempts) or None,
@@ -204,15 +177,17 @@ def _call(batch, phase, call, make_client, domain, system_prompt):
     }
 
 
-def run_batches(jobs, phase, call, make_client, domain, system_prompt):
-    batches = [jobs[i:i+BATCH_SIZE] for i in range(0, len(jobs), BATCH_SIZE)]
-    if not batches:
-        return {}, []
+def run_batches(jobs, phase, call, make_client, domain, system_prompt, executor):
+    groups = {}
+    for job in jobs:
+        groups.setdefault(job["qtype"], []).append(job)
+    batches = [group[i:i+BATCH_SIZE] for group in groups.values()
+               for i in range(0, len(group), BATCH_SIZE)]
     results, telemetry = {}, []
-    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS, len(batches))) as pool:
-        futures = [pool.submit(copy_context().run, _call, b, phase, call, make_client, domain, system_prompt) for b in batches]
-        for future in futures:
-            items, metrics = future.result()
-            results.update(items)
-            telemetry.append(metrics)
+    futures = [executor.submit(copy_context().run, _call, batch, phase, call, make_client,
+                               domain, system_prompt) for batch in batches]
+    for future in futures:
+        items, metrics = future.result()
+        results.update(items)
+        telemetry.append(metrics)
     return results, telemetry

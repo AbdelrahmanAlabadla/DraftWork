@@ -282,6 +282,10 @@ def _put_question(exam: Dict[str, Any], qtype: str, item: Dict[str, Any]) -> Non
             break
     else:
         values.append(deepcopy(item))
-    values.sort(key=lambda value: str(value.get("slot_id") or ""))
+    def slot_order(value):
+        prefix, _, position = str(value.get("slot_id") or "").rpartition("_")
+        return (prefix, int(position)) if position.isdecimal() else ("", 0)
+
+    values.sort(key=slot_order)
     if qtype == "fill_in_the_blank":
         _rebuild_fitb_word_bank(section)

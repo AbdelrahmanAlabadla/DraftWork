@@ -73,6 +73,8 @@ def test_clerk_sdk_verifies_signed_session_offline(monkeypatch):
             },
             key,
             algorithm="RS256",
+            # Clerk 7.3+ distinguishes session JWTs from JWT templates.
+            headers={"cat": "cl_B7d4PD111AAA"},
         )
         return Request({
             "type": "http",

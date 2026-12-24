@@ -64,17 +64,6 @@ illustrative. Judge the simplest valid route that earns full credit, considering
 shortcuts provided by options, cues and scaffolding.
 """
 
-ADJUST = """Analyze the original task, its assigned evidence and the work needed for credit.
-Decide how to change the required student reasoning, solution complexity, or both.
-Generate a complete question at the requested difficulty with a consistent key and solution.
-""" + SOURCE_AND_DOMAIN + MATH_JSON_CONTRACT + """
-Return one row per question ID with its question type. Use revised with complete
-content, unchanged when appropriate, or source_limited with a brief reason.
-Use JSON Booleans for True/False. Preserve FITB answers and its word bank.
-Supply solution steps once and use existing certificate fields when required.
-Use null for unused fields. Fix the stated contract_error when supplied.
-""" + AUTHOR_LEAKAGE
-
 VALIDATE = """Analyze each question independently. Identify the reasoning the student must
 perform. Then analyze the necessary solution steps and their complexity.
 Classify difficulty using both dimensions. Treat worked references as optional
@@ -107,7 +96,7 @@ def system_prompt(level, instructions):
 def item_level(item):
     return educational_level((item.task.get("assessment_guidance") or {}).get("educational_level"))
 
-POLICY = "calibrated-compact-v5"
+POLICY = "calibrated-typed-v6"
 PREREQUISITE_CHECK = """
 Independently check educational suitability for every item, including unmarked
 items. Use the documented educational level and assigned evidence to identify
@@ -225,3 +214,34 @@ def rewritten(task, question):
         (adaptation.get("policy") == POLICY and adaptation.get("status") == "rewritten")
         or question.get("post_generation_rewrite") is True
     )
+
+
+_ADJUSTMENT_FORMS = {
+    "mcq": "Use four comparable choices, one unambiguous key, and comparable reasoning in the choices when reasoning is assessed. Avoid wording or detail that singles out the key.",
+    "true_false": "Write a neutral claim without announcing its truth. Return a JSON Boolean.",
+    "fill_in_the_blank": "Revise only the blank stem. Use pure text with no numbers, units, equations, symbols, or calculations. Preserve the blank marker, assigned answer and entire displayed bank. Only the assigned answer may fit.",
+    "definition": "Ask for a written definition of the term or concept. Return a substantive reference definition. Never return selection wording, options, or a letter key.",
+    "why": "Elicit the supported reason or causal relationship and return a reference explanation.",
+    "equation": "State the equation and provide solution steps and final answer. Keep calculated results out of the stem.",
+    "word_problem": "State the problem with necessary givens, solution steps and final answer. Keep calculated results out of the stem.",
+    "essay": "Elicit a developed written response and return a reference answer and key points.",
+}
+
+
+def adjustment_prompt(level, question_type):
+    instructions = """Analyze the original task, its assigned evidence and the work needed for credit.
+Change student reasoning, solution complexity, or both to meet the requested difficulty.
+Keep the assessed reasoning for the student; include necessary givens and scaffolding
+without completing the work. Preserve immutable values, exact source instances and units.
+Return one row per question ID and use the supplied question type. Return revised with
+complete typed content, unchanged with null content, or source_limited with null content
+and a brief reason. Fix the stated contract_error when supplied.
+"""
+    if question_type != "fill_in_the_blank":
+        instructions += """Return the existing solution certificate when required, otherwise null.
+For a quantitative certificate, preserve important givens and units, and include method,
+calculation steps and verification. Use the same steps in the solution and certificate
+when both are required.
+"""
+    return system_prompt(level, instructions + SOURCE_AND_DOMAIN + MATH_JSON_CONTRACT
+                         + "\n" + _ADJUSTMENT_FORMS[question_type])

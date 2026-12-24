@@ -203,6 +203,12 @@ def repair_exam(
             qtype, v.get("fields_to_fix") or [], v.get("action") or "FIX_ANSWER"
         )
         allowed = _repair_fields_with_dependencies(qtype, allowed, repair_role)
+        if qtype == "fill_in_the_blank" and isinstance(container, dict) and container.get("_fitb_selection"):
+            allowed = {"question"} if allowed else set()
+            v["expected_fix"] = (
+                f"{v.get('expected_fix') or ''} Keep the assigned answer and displayed Word Bank "
+                "fixed. Revise only the stem so that no other bank term fits."
+            )
         if not allowed:
             warnings.append(
                 f"repair: {qid} has no authorized canonical patch fields; rejected"
@@ -261,6 +267,10 @@ def repair_exam(
         for item in payload
     )
     user_prompt = build_repair_prompt(payload, include_metadata=require_repair_metadata)
+    if any(isinstance(by_id[qid][1], dict) and by_id[qid][1].get("_fitb_selection")
+           for qid in sent_ids):
+        user_prompt += ("\nFor Python-owned Word Banks, return the authorized stem patch only. "
+                        "Distractors and answers are fixed.")
     try:
         repair_model_items = [
             (

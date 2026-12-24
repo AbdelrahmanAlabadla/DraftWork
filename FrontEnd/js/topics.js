@@ -48,6 +48,60 @@ export function renderSectionsTree(data, { preserveSelection = false } = {}) {
   state.selectedChildren.clear();
   hideSectionsError();
 
+  if (data.hierarchy_version === 3 && data.topics?.length) {
+    const renderTopic = (topic, parent) => {
+      const node = document.createElement("div");
+      node.className = "section-node";
+      const row = document.createElement("label");
+      row.className = "section-row";
+      const toggle = document.createElement("input");
+      toggle.type = "checkbox";
+      toggle.className = "topic-check";
+      row.append(toggle);
+      const label = document.createElement("span");
+      label.textContent = topic.title;
+      applyContentDirection(label, topic.title);
+      row.append(label);
+      node.append(row);
+      const body = document.createElement("div");
+      body.className = "subsection-list";
+      for (const [index, id] of topic.child_ids.entries()) {
+        const owned = document.createElement("label");
+        owned.className = "subsection-row";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.className = "child-check";
+        box.dataset.child = id;
+        box.checked = previousSelection.has(id);
+        if (box.checked) state.selectedChildren.add(id);
+        owned.append(box, `${topic.title} (${index + 1})`);
+        body.append(owned);
+      }
+      for (const child of topic.children) renderTopic(child, body);
+      node.append(body);
+      parent.append(node);
+    };
+    for (const topic of data.topics) renderTopic(topic, tree);
+    tree.querySelectorAll(".topic-check, .child-check").forEach((box) => {
+      box.addEventListener("change", () => {
+        const leaves = box.classList.contains("child-check")
+          ? [box] : box.closest(".section-node").querySelectorAll(".child-check");
+        for (const leaf of leaves) {
+          leaf.checked = box.checked;
+          if (leaf.checked) state.selectedChildren.add(leaf.dataset.child);
+          else state.selectedChildren.delete(leaf.dataset.child);
+        }
+        refreshTopicState(tree);
+        updateSectionsCount();
+      });
+    });
+    document.getElementById("selectAllBtn").style.display = "";
+    refreshTopicState(tree);
+    hideSectionsLoading();
+    updateSectionsCount();
+    return true;
+  }
+
   const sections = data.sections || [];
   const selectAllBtn = document.getElementById("selectAllBtn");
   if (selectAllBtn) selectAllBtn.style.display = sections.length ? "" : "none";
@@ -153,6 +207,16 @@ export function renderSectionsTree(data, { preserveSelection = false } = {}) {
   return true;
 }
 
+function refreshTopicState(tree) {
+  tree.querySelectorAll(".topic-check").forEach((box) => {
+    const leaves = [...box.closest(".section-node").querySelectorAll(".child-check")];
+    const checked = leaves.filter((leaf) => leaf.checked).length;
+    box.disabled = leaves.length === 0;
+    box.checked = leaves.length > 0 && checked === leaves.length;
+    box.indeterminate = checked > 0 && checked < leaves.length;
+  });
+}
+
 function refreshSectionState(tree, si) {
   const sbox = tree.querySelector(`.section-check[data-section="${si}"]`);
   const cbs = tree.querySelectorAll(`.child-check[data-section="${si}"]`);
@@ -185,6 +249,7 @@ function applySelectAll(select) {
     });
     refreshSectionState(tree, sbox.dataset.section);
   });
+  refreshTopicState(tree);
   updateSectionsCount();
 }
 

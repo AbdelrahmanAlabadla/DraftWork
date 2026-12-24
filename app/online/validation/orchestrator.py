@@ -214,6 +214,7 @@ def validate_generated_questions(state: Dict[str, Any]) -> Dict[str, Any]:
     validation_repair_history = list(state.get("validation_repair_history") or [])
     repair_call_logs = list(state.get("repair_call_logs") or [])
     validation_ledger = deepcopy(state.get("validation_ledger") or {})
+    changed_fitb_banks: set[int] = set()
     candidate_updates_by_model: Dict[int, Dict[str, Any]] = {}
     balanced_candidate_ids_by_model: Dict[int, list[str]] = {}
     # Candidate duplicate checks must share one content-keyed fact ledger for the
@@ -348,6 +349,19 @@ def validate_generated_questions(state: Dict[str, Any]) -> Dict[str, Any]:
         expected_original = candidate.get("original_question") or {}
         if expected_original and active_entry is not None and item_fingerprint(active_entry[2]) != item_fingerprint(expected_original):
             return "active original question changed after candidate creation"
+        if staged_entry[0] == "fill_in_the_blank":
+            active_section = (active_exam.get("questions") or {}).get("fill_in_the_blank") or {}
+            selection = active_section.get("_fitb_selection")
+            if selection:
+                from app.online.word_bank import select_bank
+                slot = staged_entry[2].get("slot_id")
+                staged_answers = staged_entry[2].get("answers") or []
+                all_answers = [
+                    (item.get("answers") or [""])[0] for item in active_section.get("items") or []
+                    if item.get("slot_id") != slot
+                ] + list(staged_answers)
+                if len(staged_answers) != 1 or not select_bank(all_answers, selection["reserve"], selection):
+                    return "replacement cannot preserve a complete catalog Word Bank"
         staged_fingerprint = item_fingerprint(staged_entry[2])
         expected_candidate = str(candidate.get("candidate_fingerprint") or staged_fingerprint)
         if staged_fingerprint != expected_candidate:
@@ -937,7 +951,11 @@ def validate_generated_questions(state: Dict[str, Any]) -> Dict[str, Any]:
         if passed:
             event["progress"] = "PASSED"
             if active_exam is not None and staged_entry is not None:
+                fitb_section = (active_exam.get("questions") or {}).get("fill_in_the_blank") or {}
+                old_bank = list(fitb_section.get("word_bank") or [])
                 _put_question(active_exam, staged_entry[0], staged_entry[2])
+                if staged_entry[0] == "fill_in_the_blank" and old_bank != fitb_section.get("word_bank"):
+                    changed_fitb_banks.add(int(mn or 0))
                 if isinstance(state.get("eval_stats"), dict):
                     _runtime._safe_record_repair_outcome(
                         state.get("eval_stats"), active_exam, candidate_report,
@@ -1335,9 +1353,14 @@ def validate_generated_questions(state: Dict[str, Any]) -> Dict[str, Any]:
             update = candidate_updates_by_model[int(mn or 0)]
             report = _merge_validation_report(previous, update) if previous is not None else update
             balanced_ids = balanced_candidate_ids_by_model.get(int(mn or 0), [])
+            if int(mn or 0) in changed_fitb_banks:
+                fitb_ids = [str(item["question_id"]) for qtype, _, item in
+                            _iter_questions(exam.get("questions") or {})
+                            if qtype == "fill_in_the_blank" and item.get("question_id") in current_fingerprints]
+                balanced_ids = list(dict.fromkeys([*balanced_ids, *fitb_ids]))
             if balanced_ids:
                 logger.info(
-                    "Revalidating MCQs changed by post-repair balancing | "
+                    "Revalidating questions changed by shared section updates | "
                     "model=%d | question_count=%d | question_ids=%s",
                     mn,
                     len(balanced_ids),

@@ -323,10 +323,7 @@ class TrueFalseQuestion(StrictOutputModel):
 
 class FITBQuestion(StrictOutputModel):
     slot_id: str = Field(min_length=1)
-    selected_variation_id: str | None = None
     stem: str = Field(min_length=1)
-    distractor_1: str = Field(min_length=1)
-    distractor_2: str = Field(min_length=1)
 
 
 class WhyQuestion(StrictOutputModel):

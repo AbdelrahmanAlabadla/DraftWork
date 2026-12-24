@@ -1,9 +1,12 @@
 """One substantive adjustment pass before validation."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+
+from app.config import MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS
 from app.llm.client import request_structured
 from app.llm.factory import create_difficulty_adjustment_client
 from app.online import graph
-from app.online.difficulty_policy import ADJUST, POLICY, system_prompt
+from app.online.difficulty_policy import POLICY, adjustment_prompt
 from app.online.models import numerical_instance_contract
 from app.online.multi_validator import protect_question, _prompt_fields
 from app.online.question_adjustment_batches import compact_question, run_batches, LEVELS
@@ -57,6 +60,7 @@ def adjust_generated_exams(state):
                 numbers = numerical_instance_contract(task)
                 payload = {
                     "question_id": question["question_id"], "question_type": qtype,
+                    "language": state.get("document_language") or "en",
                     "content": compact_question(qtype, protected.question),
                     "source_ids": list(protected.evidence),
                     "requested_difficulty": requested,
@@ -67,26 +71,28 @@ def adjust_generated_exams(state):
                         "exact_source_instance": numbers["exact_source_instance"],
                         "immutable_values": numbers["immutable_values"],
                         "unit_policy": task.get("unit_policy"),
+                        "complexity_boundaries": task.get("complexity_boundaries") or [],
+                        "allowed_transformations": task.get("allowed_transformations") or [],
                     },
                     "certificate_required": cert,
                 }
                 if bank:
                     payload["word_bank"] = protected.word_bank
                 jobs.append({"slot": slot, "model": exam.get("model_number", 1), "target": requested,
-                             "qtype": qtype, "task": task, "items": items, "index": index, "bank": bank,
+                             "section": qtype, "qtype": qtype, "task": task, "items": items, "index": index, "bank": bank,
                              "evidence": protected.evidence, "question": question,
                              "certificate_required": cert, "payload": payload})
-    prompt = system_prompt(profile.get("educational_level"), ADJUST)
+    prompts = {job["qtype"]: adjustment_prompt(profile.get("educational_level"), job["qtype"])
+               for job in jobs}
 
-    def adjust_batches(pending, phase):
-        return run_batches(pending, phase, request_structured, create_difficulty_adjustment_client, domain, prompt)
-
-    first, batches = adjust_batches(jobs, "initial")
-    failed = [
-        {**job, "payload": {**job["payload"], "contract_error": first[job["slot"]][1]["reason"]}}
-        for job in jobs if first[job["slot"]][1]["status"] == "batch_item_failed"
-    ]
-    recovered, transport = adjust_batches(failed, "failed_item_retry")
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_DIFFICULTY_ADJUSTMENTS) as executor:
+        args = (request_structured, create_difficulty_adjustment_client, domain, prompts, executor)
+        first, batches = run_batches(jobs, "initial", *args)
+        failed = [
+            {**job, "payload": {**job["payload"], "contract_error": first[job["slot"]][1]["reason"]}}
+            for job in jobs if first[job["slot"]][1]["status"] == "batch_item_failed"
+        ]
+        recovered, transport = run_batches(failed, "failed_item_retry", *args)
     first.update(recovered)
     batches.extend(transport)
     for job in jobs:
