@@ -28,7 +28,11 @@ def test_ingestion_publishes_recursive_topics_with_direct_retrieval_ids(monkeypa
 
     monkeypatch.setattr(pipeline.config, "V3_OFFLINE_ENABLED", True)
     monkeypatch.setattr(pipeline.config, "PROCESSED_DOCUMENT_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setattr(pipeline.LlamaParser, "parse", lambda *_: [{"page": 1, "items": []}])
+    class FakeParser:
+        def parse(self, path):
+            return [{"page": 1, "items": []}]
+
+    monkeypatch.setattr(pipeline, "LlamaParser", FakeParser)
     monkeypatch.setattr(pipeline, "clean_pages", lambda pages, **kwargs: pages)
     monkeypatch.setattr(pipeline, "save_structure", lambda *a: tmp_path / "structure.json")
     monkeypatch.setattr(v3, "build_structure", lambda pages, did, **kw: to_structure(

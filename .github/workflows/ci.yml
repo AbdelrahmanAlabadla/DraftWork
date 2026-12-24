@@ -46,6 +46,8 @@ jobs:
           cache: pip
       - name: Install dependencies and browser runtime
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfreetype-dev libjpeg-dev zlib1g-dev
           python -m pip install -r requirements-dev.txt
           python -m playwright install --with-deps chromium
       - name: Apply and verify migrations on the fresh database
@@ -76,6 +78,12 @@ jobs:
             python -m venv /tmp/dependency-audit
             /tmp/dependency-audit/bin/pip install pip-audit
             /tmp/dependency-audit/bin/pip-audit --path "$packages"
+            # PyPI cannot audit the pinned, unreleased Pillow build by version.
+            # Audit its release baseline for every advisory except the one fixed
+            # by the hash-pinned upstream commit in requirements.txt.
+            python -c "import json; from importlib.metadata import distribution; from PIL import features; d=distribution(\"Pillow\"); assert d.version == \"13.1.0.dev0\" and json.loads(d.read_text(\"direct_url.json\"))[\"url\"].endswith(\"/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08\"); assert all(features.check(feature) for feature in (\"freetype2\", \"jpg\", \"zlib\"))"
+            printf "%s\n" "Pillow==13.0.0" > /tmp/pillow-audit-baseline.txt
+            /tmp/dependency-audit/bin/pip-audit --disable-pip --no-deps -r /tmp/pillow-audit-baseline.txt --ignore-vuln CVE-2026-137940
           '
 
   secret-scan:
