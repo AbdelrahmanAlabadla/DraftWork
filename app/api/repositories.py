@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app import config, db
+from app.offline.processed_cache import processed_document_key
 from app.privacy import redact_paths
 
 
@@ -363,18 +364,23 @@ def _record_ingestion_admission(cursor, clerk_id: str, job_id: str, *, unlimited
     )
 
 
-def _ready_document_for_hash(cursor, user_id: str, sha256: str):
+def _compatible_document_for_hash(cursor, user_id: str, sha256: str, fingerprint: str):
     cursor.execute(
-        """SELECT d.* FROM documents d JOIN jobs j ON j.id = d.active_index_job_id
-           WHERE d.user_id = %s AND d.sha256 = %s AND d.status = 'ready'
-             AND j.document_id = d.id AND j.status = 'completed'
-           ORDER BY d.created_at DESC LIMIT 1""",
-        (user_id, sha256),
+        """SELECT d.*, j.id AS matching_job_id FROM documents d
+           JOIN jobs j ON j.document_id = d.id AND j.type = 'document_ingestion'
+           WHERE d.user_id = %s AND d.sha256 = %s
+             AND COALESCE(d.stats->>'offline_compatibility_key',
+                          d.stats->>'processed_document_key') = %s
+             AND ((d.status = 'ready' AND j.id = d.active_index_job_id AND j.status = 'completed')
+                  OR (d.status IN ('queued', 'processing')
+                      AND j.status IN ('queued', 'running', 'retrying')))
+           ORDER BY (d.status = 'ready') DESC, d.created_at DESC, j.created_at DESC LIMIT 1""",
+        (user_id, sha256, fingerprint),
     )
     document = cursor.fetchone()
     if document is None:
         return None
-    cursor.execute("SELECT * FROM jobs WHERE id = %s", (document["active_index_job_id"],))
+    cursor.execute("SELECT * FROM jobs WHERE id = %s", (document.pop("matching_job_id"),))
     return dict(document), dict(cursor.fetchone())
 
 
@@ -385,12 +391,13 @@ def create_document_with_job(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     document_id = document_id or str(uuid.uuid4())
     job_id = str(uuid.uuid4())
+    fingerprint = processed_document_key(sha256)
     with db.connection() as conn:
         with conn.cursor(row_factory=dict_row) as cursor:
             clerk_id = _lock_account(cursor, user_id) if user_id is not None else None
             lock_document_hash(cursor, sha256)
             if user_id is not None:
-                existing = _ready_document_for_hash(cursor, user_id, sha256)
+                existing = _compatible_document_for_hash(cursor, user_id, sha256, fingerprint)
                 if existing is not None:
                     document, job = existing
                     return document, {**job, "_document_reused": True}
@@ -400,12 +407,12 @@ def create_document_with_job(
             cursor.execute(
                 """INSERT INTO documents (
                        id, session_id, user_id, status, original_filename, media_type,
-                       size_bytes, sha256, source_storage_key
-                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s)
+                       size_bytes, sha256, source_storage_key, stats
+                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s, %s)
                    RETURNING *""",
                 (
                     document_id, session_id, user_id, filename, media_type, size_bytes,
-                    sha256, source_storage_key,
+                    sha256, source_storage_key, Jsonb({"processed_document_key": fingerprint}),
                 ),
             )
             document = cursor.fetchone()
@@ -432,6 +439,7 @@ def create_document_with_job_idempotent(
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
     endpoint = "create_document"
     job_id = str(uuid.uuid4())
+    fingerprint = processed_document_key(sha256)
     expires_at = datetime.now(timezone.utc) + timedelta(
         seconds=config.IDEMPOTENCY_TTL_SECONDS
     )
@@ -450,7 +458,8 @@ def create_document_with_job_idempotent(
                 (session_id, endpoint, idempotency_key),
             )
             cursor.execute(
-                """SELECT i.request_hash, d.*, j.id AS existing_job_id
+                """SELECT i.request_hash, i.session_id AS idempotency_session_id,
+                          d.*, j.id AS existing_job_id
                    FROM idempotency_records i
                    JOIN documents d ON d.id = i.document_id
                    JOIN jobs j ON j.id = i.job_id
@@ -471,17 +480,24 @@ def create_document_with_job_idempotent(
                     raise IdempotencyConflict(
                         "The idempotency key was already used with different upload data"
                     )
-                document = dict(existing)
-                cursor.execute("SELECT * FROM jobs WHERE id = %s", (existing["existing_job_id"],))
-                job = cursor.fetchone()
-                assert job is not None
-                return document, dict(job), True
+                stats = existing["stats"]
+                previous_fingerprint = stats.get("offline_compatibility_key") or stats.get("processed_document_key")
+                if user_id is None or previous_fingerprint == fingerprint:
+                    cursor.execute("SELECT * FROM jobs WHERE id = %s", (existing["existing_job_id"],))
+                    job = cursor.fetchone()
+                    assert job is not None
+                    return dict(existing), dict(job), True
+                cursor.execute(
+                    """DELETE FROM idempotency_records
+                       WHERE session_id = %s AND endpoint = %s AND idempotency_key = %s""",
+                    (existing["idempotency_session_id"], endpoint, idempotency_key),
+                )
 
             lock_document_hash(cursor, sha256)
             if user_id is not None:
-                ready = _ready_document_for_hash(cursor, user_id, sha256)
-                if ready is not None:
-                    document, job = ready
+                compatible = _compatible_document_for_hash(cursor, user_id, sha256, fingerprint)
+                if compatible is not None:
+                    document, job = compatible
                     cursor.execute(
                         """INSERT INTO idempotency_records (
                                session_id, endpoint, idempotency_key, request_hash,
@@ -498,12 +514,12 @@ def create_document_with_job_idempotent(
             cursor.execute(
                 """INSERT INTO documents (
                        id, session_id, user_id, status, original_filename, media_type,
-                       size_bytes, sha256, source_storage_key
-                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s)
+                       size_bytes, sha256, source_storage_key, stats
+                   ) VALUES (%s, %s, %s, 'queued', %s, %s, %s, %s, %s, %s)
                    RETURNING *""",
                 (
                     document_id, session_id, user_id, filename, media_type, size_bytes,
-                    sha256, source_storage_key,
+                    sha256, source_storage_key, Jsonb({"processed_document_key": fingerprint}),
                 ),
             )
             document = cursor.fetchone()
