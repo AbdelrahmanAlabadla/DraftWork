@@ -1182,6 +1182,116 @@
       border-color: var(--accent);
     }
 
+    .topic-label {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: 1;
+      min-width: 0;
+      cursor: pointer;
+    }
+
+    .sections-toolbar {
+      flex-wrap: wrap;
+    }
+
+    #sectionsTree .section-node {
+      margin-block-end: 2px;
+    }
+
+    #sectionsTree .subsection-list {
+      margin: 0;
+      margin-inline-start: 8px;
+      padding-inline-start: 11px;
+    }
+
+    #sectionsTree [data-topic-level] {
+      box-sizing: border-box;
+      min-height: 30px;
+      padding: 2px 7px;
+      gap: 6px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      font-size: 13px;
+    }
+
+    #sectionsTree [data-topic-level="1"] {
+      min-height: 36px;
+      background: var(--surface);
+      font-size: 14px;
+    }
+
+    #sectionsTree [data-topic-level="1"] .topic-name {
+      font-weight: 600;
+    }
+
+    #sectionsTree [data-topic-level="3"] {
+      min-height: 28px;
+      font-size: 12px;
+    }
+
+    #sectionsTree .topic-label {
+      gap: 7px;
+    }
+
+    .topic-name {
+      overflow-wrap: anywhere;
+    }
+
+    .topic-number {
+      flex: 0 0 auto;
+      color: var(--muted2);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .topic-folder {
+      flex: 0 0 15px;
+      height: 13px;
+      background: var(--accent);
+      clip-path: polygon(0 0, 43% 0, 58% 22%, 100% 22%, 100% 100%, 0 100%);
+    }
+
+    .topic-disclosure {
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      min-width: 24px;
+      min-height: 24px;
+      padding: 0;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .topic-disclosure:hover,
+    .topic-disclosure:focus-visible {
+      background: var(--accent-dim);
+    }
+
+    .topic-disclosure:focus-visible {
+      outline: 2px solid var(--accent);
+    }
+
+    .topic-disclosure::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-right: 2px solid currentColor;
+      border-bottom: 2px solid currentColor;
+      transform: rotate(-45deg);
+    }
+
+    .topic-disclosure:dir(rtl)::before {
+      transform: rotate(135deg);
+    }
+
+    .topic-disclosure[aria-expanded="true"]::before {
+      transform: rotate(45deg);
+    }
+
     .section-row input[type="checkbox"],
     .subsection-row input[type="checkbox"] {
       accent-color: var(--accent);

@@ -20,6 +20,21 @@ def test_title_prompt_patch_keeps_existing_processed_cache_reusable(monkeypatch,
                    "processing_versions": compatible, "structure": {}}, output)
     assert processed_cache.load_processed_document(sha256)["processed_document_key"] == key
     assert processed_cache.load_processed_document_by_key(key) is not None
+    pdf = tmp_path / "compatible.pdf"
+    pdf.touch()
+
+    class Store:
+        def replace_document(self, structure, **kwargs):
+            assert kwargs["processed_document_key"] == key
+            return 0
+
+    monkeypatch.setattr(pipeline, "ChunkStore", Store)
+    monkeypatch.setattr(pipeline, "save_structure", lambda *_: tmp_path / "structure.json")
+    result = pipeline.run_pipeline(pdf, "fixture", file_sha256_value=sha256)
+    assert result["processed_cache_hit"]
+    assert result["processed_document_key"] == key
+    assert result["offline_compatibility_key"] == processed_cache.processed_document_key(sha256)
+    assert result["offline_compatibility_key"] != key
     monkeypatch.setattr(processed_cache.config, "PARSER_PIPELINE_VERSION", "incompatible")
     assert processed_cache.load_processed_document(sha256) is None
     assert processed_cache.load_processed_document_by_key(key) is None
@@ -127,6 +142,7 @@ def test_pipeline_reuses_identical_pdf_content_across_document_ids(monkeypatch, 
     assert first["processed_cache_hit"] is False
     assert second["processed_cache_hit"] is True
     assert first["processed_document_key"] == second["processed_document_key"]
+    assert second["offline_compatibility_key"] == first["processed_document_key"]
     assert first["domain_type"] == second["domain_type"] == "stem"
     assert first["subject"] == second["subject"] == "physics"
     assert calls == {"parse": 1, "store": 2}

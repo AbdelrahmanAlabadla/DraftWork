@@ -1,12 +1,14 @@
 ﻿import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
 from app import db
 from app.api import repositories as repo
 from app.offline.chunk_store import ChunkStore
+from app.offline.processed_cache import processed_document_key
 
 pytestmark = pytest.mark.skipif(
     os.getenv("RUN_POSTGRES_RETENTION_TESTS") != "1",
@@ -23,10 +25,10 @@ def account():
     return clerk, user, ids
 
 
-def upload(session, user):
+def upload(session, user, sha="1" * 64):
     return repo.create_document_with_job(
         session_id=session, user_id=user, filename="test.pdf",
-        media_type="application/pdf", size_bytes=5, sha256="1" * 64,
+        media_type="application/pdf", size_bytes=5, sha256=sha,
         source_storage_key=f"sessions/{session}/documents/test/source.pdf",
     )
 
@@ -72,14 +74,78 @@ def test_sources_indexes_and_running_jobs_survive_session_cleanup():
 
 def test_concurrent_ingestion_is_account_scoped():
     _, user, (first, second, _) = account()
-    def attempt(session):
+    def attempt(index, session):
         try:
-            return upload(session, user)
+            return upload(session, user, f"{index:064x}")
         except repo.JobLimitExceeded:
             return None
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(attempt, [first, second]))
+        results = list(pool.map(attempt, [1, 2], [first, second]))
     assert sum(value is not None for value in results) == 1
+
+
+def submit_with_key(session, user, sha, key):
+    return repo.create_document_with_job_idempotent(
+        session_id=session, user_id=user, filename="test.pdf",
+        media_type="application/pdf", size_bytes=5, sha256=sha,
+        source_storage_key=f"fixture/{uuid.uuid4()}", document_id=str(uuid.uuid4()),
+        idempotency_key=key, request_hash=sha,
+    )
+
+
+@pytest.mark.parametrize("idempotent", [True, False])
+def test_upload_reuses_only_matching_offline_fingerprint(monkeypatch, idempotent):
+    _, user, (first, second, _) = account()
+    sha = "e" * 64
+
+    def submit(session):
+        if idempotent:
+            return submit_with_key(session, user, sha, "same-key")
+        document, job = upload(session, user, sha)
+        return document, job, bool(job.get("_document_reused"))
+
+    monkeypatch.setattr(repo.config, "V3_OFFLINE_ENABLED", False)
+    legacy, old_job, reused = submit(first)
+    assert not reused
+    mark_ready(legacy, old_job)
+    old_child = f"legacy-{legacy['id']}"
+    ChunkStore().replace_document({"children": [{"child_id": old_child, "content": "legacy"}]},
+                                  document_id=str(legacy["id"]), session_id=first, job_id=str(old_job["id"]))
+    assert submit(second)[0]["id"] == legacy["id"]
+
+    monkeypatch.setattr(repo.config, "V3_OFFLINE_ENABLED", True)
+    current, current_job, reused = submit(second)
+    assert not reused and current["id"] != legacy["id"] and current_job["id"] != old_job["id"]
+    assert current["stats"]["processed_document_key"] == processed_document_key(sha)
+    assert current_job["status"] == "queued"
+    assert repo.get_document_for_session(str(legacy["id"]), second, user)["status"] == "ready"
+    assert ChunkStore().get_by_child_ids(str(legacy["id"]), [old_child], job_id=str(old_job["id"]))[0]["content"] == "legacy"
+    mark_ready(current, current_job)
+    assert submit(first)[0]["id"] == current["id"]
+
+
+@pytest.mark.parametrize("idempotent", [True, False])
+def test_concurrent_identical_uploads_share_one_ingestion(idempotent):
+    clerk, user, (first, second, _) = account()
+    barrier = Barrier(2)
+    sha = "f" * 64
+
+    def submit(session):
+        barrier.wait(timeout=10)
+        if idempotent:
+            return submit_with_key(session, user, sha, session)
+        document, job = upload(session, user, sha)
+        return document, job, bool(job.get("_document_reused"))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, [first, second]))
+    assert len({doc["id"] for doc, _, _ in results}) == 1
+    assert len({job["id"] for _, job, _ in results}) == 1
+    assert sorted(reused for _, _, reused in results) == [False, True]
+    with db.connection() as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM ingestion_admissions WHERE clerk_user_id=%s", (clerk,)
+        ).fetchone()[0] == 1
 
 
 def test_verified_admin_admission_keeps_accounting_and_skips_job_limits():

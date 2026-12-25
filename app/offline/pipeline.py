@@ -75,6 +75,7 @@ def run_pipeline(
     cached = load_processed_document(content_sha256)
     if cached is not None:
         checkpoint()
+        compatibility_key = processed_key
         processed_key = cached.get("processed_document_key") or processed_key
         t0 = time.perf_counter()
         chunks = materialize_for_document(cached["structure"], document_id)
@@ -95,6 +96,7 @@ def run_pipeline(
             "filename": path.name,
             "file_sha256": content_sha256,
             "processed_document_key": processed_key,
+            "offline_compatibility_key": compatibility_key,
             "processing_versions": cached.get("processing_versions") or {},
             "processed_cache_hit": True,
             "total_pages": int(metadata.get("total_pages") or 0),

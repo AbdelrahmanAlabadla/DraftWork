@@ -3,27 +3,48 @@ import { applyContentDirection, t } from "./i18n.js";
 
 export function initTopics() {
   document.getElementById("selectAllBtn").addEventListener("click", toggleSelectAll);
+  for (const [id, expanded] of [["expandTopicsBtn", true], ["collapseTopicsBtn", false]]) {
+    document.getElementById(id).addEventListener("click", () => {
+      document.querySelectorAll("#sectionsTree .topic-disclosure").forEach((button) => {
+        setExpanded(button, expanded);
+      });
+    });
+  }
+}
+
+function setExpanded(button, expanded) {
+  document.getElementById(button.getAttribute("aria-controls")).hidden = !expanded;
+  button.setAttribute("aria-expanded", String(expanded));
+}
+
+function topicNumber(path) {
+  if (path.length === 1) return `${path[0]}.`;
+  if (path.length !== 3) return path.join(".");
+  let letter = "";
+  for (let n = path[2]; n > 0; n = Math.floor((n - 1) / 26)) {
+    letter = String.fromCharCode(97 + (n - 1) % 26) + letter;
+  }
+  return `${letter}.`;
 }
 
 function setSelectAllLabel() {
   const btn = document.getElementById("selectAllBtn");
-  const total = countAllCheckboxes();
+  const total = availableIds.length;
   btn.textContent = state.selectedChildren.size >= total && total > 0
     ? t("sections.unselect_all") : t("sections.select_all");
 }
 
-function countAllCheckboxes() {
-  return document.querySelectorAll(".child-check").length +
-    [...document.querySelectorAll(".section-check")].filter(
-      (s) => !document.querySelectorAll(`.child-check[data-section="${s.dataset.section}"]`).length
-    ).length;
-}
+// Selection groups are keyed by their checkboxes, independent of visual depth.
+let selectionGroups = new Map();
+let availableIds = [];
 
 export function showSectionsLoading() {
   hideSectionsError();
   document.getElementById("sectionsLoading").classList.add("show");
   document.getElementById("sectionsTree").innerHTML = "";
   document.getElementById("sectionsCount").textContent = "";
+  document.getElementById("expandTopicsBtn").hidden = true;
+  document.getElementById("collapseTopicsBtn").hidden = true;
 }
 
 export function hideSectionsLoading() {
@@ -41,216 +62,162 @@ export function hideSectionsError() {
   document.getElementById("sectionsError")?.classList.remove("show");
 }
 
+function titleKey(title) {
+  return title.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function topicsForDisplay(data) {
+  if (data.hierarchy_version === 3 && data.topics?.length) return data.topics;
+  return (data.sections || []).map((section) => {
+    const children = (section.subsections || []).map((sub) => ({
+      title: sub.title || t("sections.title_unavailable"),
+      child_ids: [sub.child_id],
+      children: [],
+    }));
+    const visibleIds = new Set(children.flatMap((child) => child.child_ids));
+    return {
+      title: section.title || t("sections.title_unavailable"),
+      child_ids: (section.child_ids || []).filter((id) => !visibleIds.has(id)),
+      children,
+    };
+  });
+}
+
+function simplifyTopic(topic) {
+  const childIds = new Set(topic.child_ids);
+  const children = [];
+  const title = titleKey(topic.title);
+  const addChild = (child) => {
+    if (titleKey(child.title) === title) {
+      child.child_ids.forEach((id) => childIds.add(id));
+      child.children.forEach(addChild);
+    } else {
+      children.push(simplifyTopic(child));
+    }
+  };
+  topic.children.forEach(addChild);
+  return { title: topic.title, childIds: [...childIds], children };
+}
+
+function topicIds(topic) {
+  return [...topic.child_ids, ...topic.children.flatMap(topicIds)];
+}
+
 export function renderSectionsTree(data, { preserveSelection = false } = {}) {
   const tree = document.getElementById("sectionsTree");
   const previousSelection = preserveSelection ? new Set(state.selectedChildren) : new Set();
-  tree.innerHTML = "";
+  const topics = topicsForDisplay(data);
+  tree.replaceChildren();
+  selectionGroups = new Map();
+  availableIds = [...new Set(topics.flatMap(topicIds))];
   state.selectedChildren.clear();
   hideSectionsError();
 
-  if (data.hierarchy_version === 3 && data.topics?.length) {
-    const renderTopic = (topic, parent) => {
-      const node = document.createElement("div");
-      node.className = "section-node";
-      const row = document.createElement("label");
-      row.className = "section-row";
-      const toggle = document.createElement("input");
-      toggle.type = "checkbox";
-      toggle.className = "topic-check";
-      row.append(toggle);
-      const label = document.createElement("span");
-      label.textContent = topic.title;
-      applyContentDirection(label, topic.title);
-      row.append(label);
-      node.append(row);
-      const body = document.createElement("div");
-      body.className = "subsection-list";
-      for (const [index, id] of topic.child_ids.entries()) {
-        const owned = document.createElement("label");
-        owned.className = "subsection-row";
-        const box = document.createElement("input");
-        box.type = "checkbox";
-        box.className = "child-check";
-        box.dataset.child = id;
-        box.checked = previousSelection.has(id);
-        if (box.checked) state.selectedChildren.add(id);
-        owned.append(box, `${topic.title} (${index + 1})`);
-        body.append(owned);
-      }
-      for (const child of topic.children) renderTopic(child, body);
-      node.append(body);
-      parent.append(node);
-    };
-    for (const topic of data.topics) renderTopic(topic, tree);
-    tree.querySelectorAll(".topic-check, .child-check").forEach((box) => {
-      box.addEventListener("change", () => {
-        const leaves = box.classList.contains("child-check")
-          ? [box] : box.closest(".section-node").querySelectorAll(".child-check");
-        for (const leaf of leaves) {
-          leaf.checked = box.checked;
-          if (leaf.checked) state.selectedChildren.add(leaf.dataset.child);
-          else state.selectedChildren.delete(leaf.dataset.child);
-        }
-        refreshTopicState(tree);
-        updateSectionsCount();
-      });
-    });
-    document.getElementById("selectAllBtn").style.display = "";
-    refreshTopicState(tree);
-    hideSectionsLoading();
-    updateSectionsCount();
-    return true;
-  }
-
-  const sections = data.sections || [];
   const selectAllBtn = document.getElementById("selectAllBtn");
-  if (selectAllBtn) selectAllBtn.style.display = sections.length ? "" : "none";
-
-  if (!sections.length) {
+  selectAllBtn.style.display = topics.length ? "" : "none";
+  const displayTopics = topics.map(simplifyTopic);
+  const hasBranches = displayTopics.some((topic) => topic.children.length);
+  document.getElementById("expandTopicsBtn").hidden = !hasBranches;
+  document.getElementById("collapseTopicsBtn").hidden = !hasBranches;
+  if (!topics.length) {
     showSectionsError(t("sections.empty"));
     return false;
   }
 
-  const frag = document.createDocumentFragment();
-  sections.forEach((section, si) => {
-    const subs = section.subsections || [];
+  let disclosureIndex = 0;
+  const renderTopic = (topic, parent, path) => {
     const node = document.createElement("div");
     node.className = "section-node";
-
-    const srow = document.createElement("label");
-    srow.className = "section-row";
-    const sbox = document.createElement("input");
-    sbox.type = "checkbox";
-    sbox.className = "section-check";
-    sbox.dataset.section = String(si);
-    sbox.checked = false;
-    sbox.dataset.childIds = (section.child_ids || []).join(",");
-    srow.appendChild(sbox);
-    const stitle = document.createElement("span");
-    stitle.className = "section-title";
-    stitle.textContent = section.title || t("sections.title_unavailable");
-    applyContentDirection(stitle, stitle.textContent);
-    srow.appendChild(stitle);
-    node.appendChild(srow);
-
-    const slist = document.createElement("div");
-    slist.className = "subsection-list";
-    subs.forEach((sub) => {
-      const lrow = document.createElement("label");
-      lrow.className = "subsection-row";
-      const cbox = document.createElement("input");
-      cbox.type = "checkbox";
-      cbox.className = "child-check";
-      cbox.dataset.child = sub.child_id;
-      cbox.dataset.section = String(si);
-      cbox.checked = previousSelection.has(String(sub.child_id));
-      if (cbox.checked) state.selectedChildren.add(String(sub.child_id));
-      lrow.appendChild(cbox);
-      const ctitle = document.createElement("span");
-      ctitle.className = "subsection-title";
-      ctitle.textContent = sub.title || t("sections.title_unavailable");
-      applyContentDirection(ctitle, ctitle.textContent);
-      lrow.appendChild(ctitle);
-      slist.appendChild(lrow);
-    });
-    node.appendChild(slist);
-    frag.appendChild(node);
-  });
-  tree.appendChild(frag);
-
-  tree.querySelectorAll(".section-check").forEach((box) => {
-    box.addEventListener("change", () => {
-      const si = box.dataset.section;
-      const cbs = tree.querySelectorAll(`.child-check[data-section="${si}"]`);
-      if (cbs.length) {
-        cbs.forEach((cb) => {
-          cb.checked = box.checked;
-          if (box.checked) state.selectedChildren.add(cb.dataset.child);
-          else state.selectedChildren.delete(cb.dataset.child);
-        });
-      } else if (box.dataset.childIds) {
-        box.dataset.childIds.split(",").forEach((id) => {
-          if (!id) return;
-          if (box.checked) state.selectedChildren.add(id);
-          else state.selectedChildren.delete(id);
-        });
-      }
-      refreshSectionState(tree, si);
-      updateSectionsCount();
-    });
-  });
-
-  tree.querySelectorAll(".child-check").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      if (cb.checked) state.selectedChildren.add(cb.dataset.child);
-      else state.selectedChildren.delete(cb.dataset.child);
-      refreshSectionState(tree, cb.dataset.section);
-      updateSectionsCount();
-    });
-  });
-
-  tree.querySelectorAll(".section-check").forEach((box) => {
-    const childIds = (box.dataset.childIds || "").split(",").filter(Boolean);
-    const visibleChildren = tree.querySelectorAll(
-      `.child-check[data-section="${box.dataset.section}"]`
-    );
-    if (!visibleChildren.length && childIds.length &&
-        childIds.every((id) => previousSelection.has(id))) {
-      box.checked = true;
-      childIds.forEach((id) => state.selectedChildren.add(id));
+    const heading = document.createElement("div");
+    heading.className = "section-row";
+    heading.dataset.topicLevel = Math.min(path.length, 3);
+    const row = document.createElement("label");
+    row.className = "topic-label";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.className = "topic-check";
+    const label = document.createElement("span");
+    label.className = "topic-name";
+    label.textContent = topic.title;
+    applyContentDirection(label, topic.title);
+    const number = document.createElement("bdi");
+    number.className = "topic-number";
+    number.dir = "ltr";
+    number.textContent = topicNumber(path);
+    row.append(checkbox, number);
+    if (path.length === 1) {
+      const folder = document.createElement("span");
+      folder.className = "topic-folder";
+      folder.setAttribute("aria-hidden", "true");
+      row.append(folder);
     }
-    refreshSectionState(tree, box.dataset.section);
-  });
+    row.append(label);
+    heading.append(row);
+    node.append(heading);
 
+    let descendantIds = [];
+    if (topic.children.length) {
+      const body = document.createElement("div");
+      body.className = "subsection-list";
+      body.hidden = true;
+      const disclosure = document.createElement("button");
+      const index = ++disclosureIndex;
+      label.id = `topic-disclosure-label-${index}`;
+      body.id = `topic-disclosure-body-${index}`;
+      disclosure.type = "button";
+      disclosure.className = "topic-disclosure";
+      disclosure.setAttribute("aria-labelledby", label.id);
+      disclosure.setAttribute("aria-controls", body.id);
+      disclosure.setAttribute("aria-expanded", "false");
+      disclosure.addEventListener("click", () => {
+        setExpanded(disclosure, body.hidden);
+      });
+      heading.append(disclosure);
+      descendantIds = topic.children.flatMap((child, i) => renderTopic(child, body, [...path, i + 1]));
+      node.append(body);
+    }
+    const ids = [...new Set([...topic.childIds, ...descendantIds])];
+    bindSelection(checkbox, ids);
+    parent.append(node);
+    return ids;
+  };
+
+  displayTopics.forEach((topic, i) => renderTopic(topic, tree, [i + 1]));
+  availableIds.forEach((id) => {
+    if (previousSelection.has(id)) state.selectedChildren.add(id);
+  });
+  refreshSelection();
   hideSectionsLoading();
-  updateSectionsCount();
   return true;
 }
 
-function refreshTopicState(tree) {
-  tree.querySelectorAll(".topic-check").forEach((box) => {
-    const leaves = [...box.closest(".section-node").querySelectorAll(".child-check")];
-    const checked = leaves.filter((leaf) => leaf.checked).length;
-    box.disabled = leaves.length === 0;
-    box.checked = leaves.length > 0 && checked === leaves.length;
-    box.indeterminate = checked > 0 && checked < leaves.length;
+function bindSelection(checkbox, ids) {
+  selectionGroups.set(checkbox, ids);
+  checkbox.addEventListener("change", () => {
+    for (const id of ids) {
+      if (checkbox.checked) state.selectedChildren.add(id);
+      else state.selectedChildren.delete(id);
+    }
+    refreshSelection();
   });
 }
 
-function refreshSectionState(tree, si) {
-  const sbox = tree.querySelector(`.section-check[data-section="${si}"]`);
-  const cbs = tree.querySelectorAll(`.child-check[data-section="${si}"]`);
-  // Sections without visible subsections are selected via child_ids directly.
-  if (!cbs.length) return;
-  const checked = [...cbs].filter((cb) => cb.checked).length;
-  sbox.checked = checked === cbs.length;
-  sbox.indeterminate = checked > 0 && checked < cbs.length;
+function refreshSelection() {
+  for (const [checkbox, ids] of selectionGroups) {
+    const count = ids.filter((id) => state.selectedChildren.has(id)).length;
+    checkbox.disabled = ids.length === 0;
+    checkbox.checked = count > 0 && count === ids.length;
+    checkbox.indeterminate = count > 0 && count < ids.length;
+  }
+  updateSectionsCount();
 }
 
 function toggleSelectAll() {
-  const total = countAllCheckboxes();
-  applySelectAll(!(total > 0 && state.selectedChildren.size >= total));
-}
-
-function applySelectAll(select) {
-  const tree = document.getElementById("sectionsTree");
-  if (!tree || !tree.children.length) return;
-  tree.querySelectorAll(".child-check").forEach((cb) => {
-    cb.checked = select;
-    if (select) state.selectedChildren.add(cb.dataset.child);
-    else state.selectedChildren.delete(cb.dataset.child);
-  });
-  tree.querySelectorAll(".section-check").forEach((sbox) => {
-    sbox.checked = select;
-    (sbox.dataset.childIds || "").split(",").forEach((id) => {
-      if (!id) return;
-      if (select) state.selectedChildren.add(id);
-      else state.selectedChildren.delete(id);
-    });
-    refreshSectionState(tree, sbox.dataset.section);
-  });
-  refreshTopicState(tree);
-  updateSectionsCount();
+  if (!document.getElementById("sectionsTree").children.length) return;
+  const select = state.selectedChildren.size < availableIds.length;
+  state.selectedChildren.clear();
+  if (select) availableIds.forEach((id) => state.selectedChildren.add(id));
+  refreshSelection();
 }
 
 function updateSectionsCount() {

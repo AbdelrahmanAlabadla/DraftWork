@@ -27,6 +27,7 @@ def public_processing_metadata(value: Any) -> Any:
             if not (
                 key.endswith(("_path", "_file", "_storage_key", "_cache_key", "_cache_hit"))
                 or key in {"path", "cache_hit", "cache_restore", "processed_document_key",
+                           "offline_compatibility_key",
                            "assessment_catalog_key", "file_sha256", "timings", "total_time"}
             )
         }
