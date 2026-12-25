@@ -324,7 +324,7 @@ def test_upload_can_reselect_same_file_during_copyright_dismissal(site, browser)
     assert api.uploads == 0
     assert not api.state["copyright_confirmed"]
     agree.click()
-    expect(page.locator(".section-check")).to_have_count(1)
+    expect(page.locator("#sectionsTree .topic-check")).to_have_count(1)
     assert api.uploads == 1
     assert api.state["copyright_confirmed"]
 
@@ -367,7 +367,7 @@ def test_upload_and_exam_dialogs_only_dispatch_after_confirmation(site, browser)
     assert api.uploads == 0
     page.locator("#fileInput").set_input_files(pdf)
     dialog.get_by_role("button", name="I Agree").click()
-    page.locator(".section-check").check()
+    page.locator("#sectionsTree .topic-check").check()
     assert api.uploads == 1
     generate = page.locator("#generateBtn")
     generate.click()
@@ -389,9 +389,9 @@ def test_upload_and_exam_dialogs_only_dispatch_after_confirmation(site, browser)
     assert api.generations == 3
     expect(dialog).to_have_count(0)
     page.reload()
-    expect(page.locator(".section-check")).to_have_count(0)
+    expect(page.locator("#sectionsTree .topic-check")).to_have_count(0)
     page.locator("#fileInput").set_input_files(pdf)
-    expect(page.locator(".section-check")).to_have_count(1)
+    expect(page.locator("#sectionsTree .topic-check")).to_have_count(1)
     assert api.uploads == 2
     assert api.state["copyright_confirmed"]
     expect(dialog).to_have_count(0)
