@@ -469,17 +469,18 @@ def create_document_with_job_idempotent(
                      AND i.endpoint = %s
                      AND i.idempotency_key = %s
                      AND i.expires_at > CURRENT_TIMESTAMP
-                   ORDER BY i.expires_at DESC LIMIT 1""",
+                   ORDER BY i.expires_at DESC""",
                 (user_id, session_id, user_id, user_id, endpoint, idempotency_key),
             )
-            existing = cursor.fetchone()
-            if existing is not None:
+            records = cursor.fetchall()
+            for existing in records:
                 if existing["status"] == "deleted":
                     raise IdempotencyConflict("The original upload is no longer available")
                 if existing["request_hash"] != request_hash:
                     raise IdempotencyConflict(
                         "The idempotency key was already used with different upload data"
                     )
+            for existing in records:
                 stats = existing["stats"]
                 previous_fingerprint = stats.get("offline_compatibility_key") or stats.get("processed_document_key")
                 if user_id is None or previous_fingerprint == fingerprint:
@@ -487,10 +488,11 @@ def create_document_with_job_idempotent(
                     job = cursor.fetchone()
                     assert job is not None
                     return dict(existing), dict(job), True
+            if records:
                 cursor.execute(
                     """DELETE FROM idempotency_records
-                       WHERE session_id = %s AND endpoint = %s AND idempotency_key = %s""",
-                    (existing["idempotency_session_id"], endpoint, idempotency_key),
+                       WHERE session_id = ANY(%s) AND endpoint = %s AND idempotency_key = %s""",
+                    ([record["idempotency_session_id"] for record in records], endpoint, idempotency_key),
                 )
 
             lock_document_hash(cursor, sha256)
