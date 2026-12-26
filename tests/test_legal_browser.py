@@ -397,6 +397,61 @@ def test_upload_and_exam_dialogs_only_dispatch_after_confirmation(site, browser)
     expect(dialog).to_have_count(0)
 
 
+@pytest.mark.parametrize(("language", "direction"), [("en", "ltr"), ("ar", "rtl")])
+def test_recursive_picker_numbering_and_retrieval_selection(site, browser, language, direction):
+    page = browser.new_page()
+    page.add_init_script(f"localStorage.setItem('ui_lang', '{language}')")
+    api = AccountAPI(page, site, signed_in=True)
+    api.state.update(legal_accepted=True, copyright_confirmed=True, ai_disclaimer_suppressed=True)
+
+    def topic(title, ids, *children):
+        return {"title": title, "child_ids": ids, "children": list(children)}
+
+    topics = [
+        topic("Markets", ["root"], topic("Supply", ["supply"], topic("Curves", ["curve", "curve-2"])),
+              topic("Demand", ["demand"], topic("Elasticity", ["elasticity"]))),
+        topic("Trade", ["trade"]),
+    ]
+    page.route("**/api/v1/documents/doc", lambda route: route.fulfill(json={
+        "status": "ready", "structure": {"hierarchy_version": 3, "topics": topics},
+    }))
+    page.goto(site)
+    page.locator("#fileInput").set_input_files({
+        "name": "lesson.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-test",
+    })
+    tree = page.locator("#sectionsTree")
+    visible = tree.locator(".topic-number:visible")
+    expect(page.locator("html")).to_have_attribute("dir", direction)
+    expect(visible).to_have_text(["1.", "2."])
+    markets = tree.get_by_role("button", name="Markets")
+    markets.click()
+    expect(visible).to_have_text(["1.", "1.1", "1.2", "2."])
+    tree.get_by_role("button", name="Supply").click()
+    tree.get_by_role("button", name="Demand").click()
+    expect(visible).to_have_text(["1.", "1.1", "a.", "1.2", "a.", "2."])
+    rows = tree.locator(".section-row")
+    boxes = [rows.nth(index).bounding_box() for index in range(3)]
+    edges = [box["x"] if direction == "ltr" else -(box["x"] + box["width"]) for box in boxes]
+    assert edges[0] < edges[1] < edges[2]
+    tree.get_by_role("checkbox", name="Curves").check()
+    parent = tree.get_by_role("checkbox", name="Markets")
+    assert parent.evaluate("(box) => box.indeterminate")
+    page.locator("#collapseTopicsBtn").click()
+    expect(visible).to_have_text(["1.", "2."])
+    assert parent.evaluate("(box) => box.indeterminate")
+    page.locator("#expandTopicsBtn").click()
+    expect(tree.get_by_role("checkbox", name="Curves")).to_be_checked()
+    parent.check()
+    expect(tree.get_by_role("checkbox", name="Elasticity")).to_be_checked()
+    page.locator("#selectAllBtn").click()
+    with page.expect_request("**/api/v1/documents/doc/exam-jobs") as request:
+        page.locator("#generateBtn").click()
+    assert request.value.post_data_json["child_ids"] == [
+        "root", "supply", "curve", "curve-2", "demand", "elasticity", "trade",
+    ]
+    page.close()
+
+
 # Records in sessionStorage whether the consent gate was ever revealed. Runs
 # before any page script and survives same-origin navigation, so a test can prove
 # an already-accepted user never saw the form even while being redirected.
