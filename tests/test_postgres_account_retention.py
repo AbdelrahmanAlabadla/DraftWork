@@ -124,6 +124,38 @@ def test_upload_reuses_only_matching_offline_fingerprint(monkeypatch, idempotent
     assert submit(first)[0]["id"] == current["id"]
 
 
+def test_stale_cross_session_upload_keys_are_replaced(monkeypatch):
+    _, user, (first, second, remaining) = account()
+    _, other, (other_session, *_) = account()
+    sha = "e" * 64
+    monkeypatch.setattr(repo.config, "V3_OFFLINE_ENABLED", False)
+    old, job, _ = submit_with_key(first, user, sha, "same")
+    mark_ready(old, job)
+    other_doc, _, _ = submit_with_key(other_session, other, sha, "same")
+    with db.connection() as conn:
+        conn.execute(
+            """INSERT INTO idempotency_records
+                   (session_id, endpoint, idempotency_key, request_hash, job_id, document_id, expires_at)
+               SELECT %s, endpoint, idempotency_key, request_hash, job_id, document_id,
+                      expires_at + interval '1 minute'
+                 FROM idempotency_records WHERE session_id = %s AND idempotency_key = 'same'""",
+            (second, first),
+        )
+        conn.commit()
+    monkeypatch.setattr(repo.config, "V3_OFFLINE_ENABLED", True)
+    with pytest.raises(repo.IdempotencyConflict):
+        submit_with_key(first, user, "d" * 64, "same")
+    current, current_job, reused = submit_with_key(first, user, sha, "same")
+    assert not reused and current["id"] != old["id"]
+    assert submit_with_key(second, user, sha, "same")[1]["id"] == current_job["id"]
+    assert submit_with_key(remaining, user, sha, "other-key")[1]["id"] == current_job["id"]
+    with db.connection() as conn:
+        assert conn.execute(
+            "SELECT document_id FROM idempotency_records WHERE session_id=%s AND idempotency_key='same'",
+            (other_session,),
+        ).fetchone()[0] == other_doc["id"]
+
+
 @pytest.mark.parametrize("idempotent", [True, False])
 def test_concurrent_identical_uploads_share_one_ingestion(idempotent):
     clerk, user, (first, second, _) = account()
